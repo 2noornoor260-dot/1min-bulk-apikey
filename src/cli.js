@@ -154,6 +154,60 @@ async function pollMailTempmailLol(box, { timeoutMs = 150000, filter }) {
   return { code: null, seen };
 }
 
+async function emailnatorCall(method, endpoint, body) {
+  const headers = {
+    Accept: 'application/json',
+    'User-Agent': 'Mozilla/5.0',
+    Referer: 'https://www.emailnator.com/',
+    Origin: 'https://www.emailnator.com',
+  };
+  if (body != null) headers['Content-Type'] = 'application/json';
+  const r = await exitJson(null, `https://www.emailnator.com${endpoint}`, { method, body, headers });
+  if (r.status >= 400) throw new Error(`emailnator ${method} ${endpoint} HTTP ${r.status}: ${r.text.slice(0, 160)}`);
+  return r.json || {};
+}
+
+async function mailboxEmailnator() {
+  let email = STATIC_EMAIL;
+  if (!email) {
+    const j = await emailnatorCall('POST', '/api/generate-email', { ids: [2] });
+    if (!j.email) throw new Error(`emailnator generate failed: ${JSON.stringify(j).slice(0, 160)}`);
+    email = j.email;
+  }
+  const base = email.replace(/\+[^@]*(?=@)/, '');
+  // Verify inbox is reachable before signing up.
+  await emailnatorCall('POST', '/api/message-list', { email: base, limit: 1 });
+  console.log(`[mail] emailnator address: ${base} (from ${email})`);
+  return { email: base, address: base, inboxId: base, id: base, since: Math.floor(Date.now() / 1000) - 30, provider: 'emailnator' };
+}
+
+async function pollMailEmailnator(box, { timeoutMs = 150000, filter }) {
+  const t0 = Date.now();
+  const seen = [];
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const list = await emailnatorCall('POST', '/api/message-list', { email: box.inboxId, limit: 20 });
+      const msgs = Array.isArray(list.messages) ? list.messages : [];
+      for (const m of msgs) {
+        if (m.timestamp && box.since && m.timestamp < box.since) continue;
+        const meta = `${m.from || ''} ${m.subject || ''}`;
+        const full = await emailnatorCall('GET', `/api/message/${encodeURIComponent(m.id)}`);
+        const content = full.content || full.body || '';
+        const body = `${meta} ${content}`;
+        if (filter && !filter(body)) continue;
+        const code = codeFrom(body.replace(/<[^>]+>/g, ' '));
+        if (code) return { code, seen };
+        seen.push(`${m.from || ''} | ${m.subject || ''}`.slice(0, 100));
+      }
+    } catch (e) {
+      const tag = `err:${e.message}`;
+      if (!seen.includes(tag)) seen.push(tag);
+    }
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+  return { code: null, seen };
+}
+
 async function mailboxStatic() {
   if (!STATIC_EMAIL) throw new Error('MAIL_PROVIDER=static requires STATIC_EMAIL');
   console.log(`[mail] static address: ${STATIC_EMAIL}`);
@@ -210,9 +264,11 @@ async function signUp(exit, index) {
     ? await mailboxGuerrilla()
     : MAIL_PROVIDER === 'tempmail_lol'
       ? await mailboxTempmailLol()
-      : MAIL_PROVIDER === 'static'
-        ? await mailboxStatic()
-        : await mailbox(exit);
+      : MAIL_PROVIDER === 'emailnator'
+        ? await mailboxEmailnator()
+        : MAIL_PROVIDER === 'static'
+          ? await mailboxStatic()
+          : await mailbox(exit);
   const email = box.email;
   const userName = randName();
   const teamName = randName();
@@ -244,14 +300,16 @@ async function signUp(exit, index) {
   }
   if (!teamUuid) throw new Error('signup returned no team uuid');
 
-  const mailFilter = (b) => /password to log in|initial access/i.test(b);
+  const mailFilter = (b) => /1min/i.test(b) || /password to log in|initial access/i.test(b);
   const pw = MAIL_PROVIDER === 'guerrilla'
     ? await pollMailGuerrilla(box, { filter: mailFilter })
     : MAIL_PROVIDER === 'tempmail_lol'
       ? await pollMailTempmailLol(box, { filter: mailFilter })
-      : MAIL_PROVIDER === 'static'
-        ? (console.log('[mail] static provider: no mailbox polling, signup acceptance is the only signal'), { code: null, seen: [] })
-        : await pollMail(exit, box, { filter: mailFilter });
+      : MAIL_PROVIDER === 'emailnator'
+        ? await pollMailEmailnator(box, { filter: mailFilter })
+        : MAIL_PROVIDER === 'static'
+          ? (console.log('[mail] static provider: no mailbox polling, signup acceptance is the only signal'), { code: null, seen: [] })
+          : await pollMail(exit, box, { filter: mailFilter });
   if (!pw.code) console.log('[debug] mail seen:', JSON.stringify((pw.seen || []).slice(0, 5)));
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
   const li = await exitJson(exit, `${API}/auth/login`, { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
