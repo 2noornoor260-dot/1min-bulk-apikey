@@ -240,13 +240,59 @@ async function locateHumanCheckbox(page) {
       return null;
     };
 
+    const findLeafElement = (root, visited) => {
+      if (visited.has(root)) return null;
+      visited.add(root);
+      let els = [];
+      try { els = [...root.querySelectorAll('*')]; } catch {}
+      let best = null;
+      for (const el of els) {
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!/i\s*am\s*human/i.test(txt)) continue;
+        if (txt.length > 40) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 8) continue;
+        const area = r.width * r.height;
+        if (!best || area < best.area) best = { el, area };
+      }
+      if (best) return best.el;
+      for (const el of els) {
+        if (el.shadowRoot) {
+          const found = findLeafElement(el.shadowRoot, visited);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+
     let textNode = findTextNode(modal, new Set());
+    let textEl = null;
     let searchScope = 'modal';
-    if (!textNode && modal !== document.body) {
-      textNode = findTextNode(document.body, new Set());
-      searchScope = 'document';
+    if (textNode) {
+      textEl = textNode.parentElement || (textNode.parentNode && textNode.parentNode.host) || document.body;
+    } else {
+      const leaf = findLeafElement(modal, new Set());
+      if (leaf) {
+        textEl = leaf;
+        textNode = leaf.firstChild && leaf.firstChild.nodeType === Node.TEXT_NODE ? leaf.firstChild : null;
+      }
     }
-    if (!textNode) {
+    if (!textEl && modal !== document.body) {
+      const n2 = findTextNode(document.body, new Set());
+      if (n2) {
+        textNode = n2;
+        textEl = n2.parentElement || (n2.parentNode && n2.parentNode.host) || document.body;
+        searchScope = 'document';
+      } else {
+        const leaf = findLeafElement(document.body, new Set());
+        if (leaf) {
+          textEl = leaf;
+          textNode = leaf.firstChild && leaf.firstChild.nodeType === Node.TEXT_NODE ? leaf.firstChild : null;
+          searchScope = 'document';
+        }
+      }
+    }
+    if (!textEl) {
       return {
         found: false,
         searchScope,
@@ -256,12 +302,12 @@ async function locateHumanCheckbox(page) {
       };
     }
 
-    const textEl = textNode.parentElement || (textNode.parentNode && textNode.parentNode.host) || document.body;
     const rootNode = textEl.getRootNode();
     const inShadowRoot = typeof ShadowRoot !== 'undefined' && rootNode instanceof ShadowRoot;
     const host = inShadowRoot ? rootNode.host : null;
     const range = document.createRange();
-    range.selectNodeContents(textNode);
+    if (textNode) range.selectNodeContents(textNode);
+    else range.selectNodeContents(textEl);
     const textBox = rectOf(range.getBoundingClientRect());
     const textElBox = rectOf(textEl.getBoundingClientRect());
     const cy = textBox.y + textBox.height / 2;
@@ -329,7 +375,7 @@ async function locateHumanCheckbox(page) {
       modalRect: rectOf(modal.getBoundingClientRect()),
       tag: textEl.tagName,
       text: (textEl.textContent || '').trim().slice(0, 120),
-      textNode: (textNode.textContent || '').trim().slice(0, 120),
+      textNode: (textNode ? (textNode.textContent || '') : (textEl.textContent || '')).trim().slice(0, 120),
       inShadowRoot,
       shadowHost: host ? { tag: host.tagName, id: host.id || '', cls: typeof host.className === 'string' ? host.className.slice(0, 120) : '' } : null,
       textBox,
@@ -421,8 +467,14 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
     else console.log('[debug] onboarding: not found');
 
-    console.log('[step] locating I am human in modal');
-    const human = await locateHumanCheckbox(page);
+    console.log('[step] locating I am human in modal (waiting up to 15s)');
+    const humanStart = Date.now();
+    let human = await locateHumanCheckbox(page);
+    while (!human.found && Date.now() - humanStart < 15000) {
+      await new Promise((r) => setTimeout(r, 500));
+      human = await locateHumanCheckbox(page);
+    }
+    console.log('[debug] I am human wait ms:', Date.now() - humanStart);
     if (human.found) {
       console.log('[debug] I am human info:', JSON.stringify({
         searchScope: human.searchScope,
