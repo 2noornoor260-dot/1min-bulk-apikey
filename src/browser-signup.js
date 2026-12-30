@@ -69,8 +69,8 @@ function analysePuzzle() {
   return { ok: true, delta, xp, xg, W };
 }
 
-async function dragSlider(page, delta) {
-  const handle = await page.evaluateHandle(() => {
+async function dragSlider(page, targetFrame, delta) {
+  const handle = await targetFrame.evaluateHandle(() => {
     const els = [...document.querySelectorAll('div,button,span')]
       .filter((e) => {
         const r = e.getBoundingClientRect();
@@ -98,18 +98,18 @@ async function dragSlider(page, delta) {
   await page.mouse.up();
 }
 
-async function solveSlide(page) {
+async function solveSlide(page, targetFrame = page) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const a = await page.evaluate(analysePuzzle);
+    const a = await targetFrame.evaluate(analysePuzzle);
     if (a.ok) {
-      await dragSlider(page, a.delta);
-      const gone = await page.waitForFunction(
+      await dragSlider(page, targetFrame, a.delta);
+      const gone = await targetFrame.waitForFunction(
         () => !/Slide to complete the puzzle/i.test(document.body.innerText),
         { timeout: 6000 }
       ).then(() => true).catch(() => false);
       if (gone) return true;
     }
-    await page.evaluate(() => {
+    await targetFrame.evaluate(() => {
       const r = [...document.querySelectorAll('button,[role=button],svg,span,div')].find((e) =>
         /refresh|reload|↻|rotate/i.test(((e.getAttribute && (e.getAttribute('aria-label') || '')) + ' ' + (e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className)) || '')
       );
@@ -161,54 +161,67 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 20000 });
 
     console.log('[step] filling form');
-
-    await page.evaluate((email, userName, teamName, ref) => {
+    const filledInfo = await page.evaluate((email, userName, teamName, ref) => {
       const set = (el, v) => {
         const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
         s.call(el, v);
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       };
-      const inputs = [...document.querySelectorAll('input')].filter((i) => i.type !== 'hidden' && i.offsetParent);
-      const refInput = inputs.find((i) => (i.value || '').includes(ref));
+      const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
+      const inputs = [...modal.querySelectorAll('input')].filter((i) => i.type !== 'hidden' && i.offsetParent);
+      const labelOf = (i) => ((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || '')).toLowerCase();
+      const refInput = inputs.find((i) => (i.value || '').includes(ref) || /refer/i.test(labelOf(i)));
       if (refInput && !refInput.value) set(refInput, ref);
-      const emailInput = inputs.find((i) => i.type === 'email') || inputs[inputs.length - 1];
-      const rest = inputs.filter((i) => i !== refInput && i !== emailInput);
-      if (rest[0]) set(rest[0], userName);
-      if (rest[1]) set(rest[1], teamName);
+      const teamInput = inputs.find((i) => /team/i.test(labelOf(i)));
+      const nameInput = inputs.find((i) => /\bname\b/i.test(labelOf(i)) && i !== teamInput);
+      const emailInput = inputs.find((i) => i.type === 'email' || /email/i.test(labelOf(i)));
+      if (teamInput) set(teamInput, teamName);
+      if (nameInput) set(nameInput, userName);
       if (emailInput) set(emailInput, email);
+      return {
+        modalFound: modal !== document.body,
+        inputCount: inputs.length,
+        team: teamInput ? teamInput.value : null,
+        name: nameInput ? nameInput.value : null,
+        email: emailInput ? emailInput.value : null,
+      };
     }, email, userName, teamName, REFERRER_ID);
+    console.log('[debug] filled:', JSON.stringify(filledInfo));
 
     console.log('[step] clicking I am human');
-    const targetInfo = await page.evaluate(() => {
-      const candidates = [...document.querySelectorAll('button,label,input,span,div')]
-        .filter((e) => {
-          const rect = e.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) return false;
-          const txt = (e.textContent || '').trim();
-          return /i am human/i.test(txt) || (e.tagName === 'INPUT' && e.type === 'checkbox');
+    let clickedHuman = false;
+    for (const f of page.frames()) {
+      try {
+        const handle = await f.evaluateHandle(() => {
+          const candidates = [...document.querySelectorAll('input[type="checkbox"],button,label,span,div')]
+            .filter((e) => {
+              const r = e.getBoundingClientRect();
+              if (r.width === 0 || r.height === 0) return false;
+              const txt = (e.textContent || '').trim();
+              return /i am human/i.test(txt) || (e.tagName === 'INPUT' && e.type === 'checkbox');
+            });
+          candidates.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            return (ra.width * ra.height) - (rb.width * rb.height);
+          });
+          return candidates[0] || null;
         });
-      // Prefer deepest/smallest element (leaf or smallest area)
-      candidates.sort((a, b) => {
-        const ra = a.getBoundingClientRect();
-        const rb = b.getBoundingClientRect();
-        return (ra.width * ra.height) - (rb.width * rb.height);
-      });
-      const el = candidates[0];
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return {
-        tagName: el.tagName,
-        textContent: (el.textContent || '').trim().slice(0, 100),
-        box: { x: r.x, y: r.y, width: r.width, height: r.height },
-      };
-    });
-    console.log('[debug] I am human target:', JSON.stringify(targetInfo));
-    if (targetInfo && targetInfo.box) {
-      const cx = targetInfo.box.x + targetInfo.box.width / 2;
-      const cy = targetInfo.box.y + targetInfo.box.height / 2;
-      await page.mouse.click(cx, cy);
+        const el = handle.asElement();
+        if (el) {
+          const box = await el.boundingBox();
+          const meta = await f.evaluate((e) => ({ tagName: e.tagName, text: (e.textContent || '').trim().slice(0, 80) }), el);
+          console.log('[debug] I am human target:', JSON.stringify({ frame: f.url(), ...meta, box }));
+          if (box) {
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            clickedHuman = true;
+            break;
+          }
+        }
+      } catch {}
     }
+    if (!clickedHuman) console.log('[debug] I am human target: null');
 
     await new Promise((r) => setTimeout(r, 1500));
     console.log('[debug] frames:', JSON.stringify(page.frames().map((f) => f.url())));
@@ -219,21 +232,27 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] after click text:', afterClickText);
 
     console.log('[step] waiting slide puzzle');
-    await page.waitForFunction(() => /Slide to complete the puzzle/i.test(document.body.innerText), { timeout: 20000 }).catch(async (e) => {
-      // Also check inside iframes
+    let captchaFrame = page;
+    const deadline = Date.now() + 20000;
+    let foundPuzzle = false;
+    while (Date.now() < deadline) {
       for (const f of page.frames()) {
         try {
-          const has = await f.evaluate(() => /Slide to complete the puzzle|turnstile|hcaptcha/i.test(document.body ? document.body.innerText : ''));
+          const has = await f.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''));
           if (has) {
-            console.log('[debug] captcha found in frame:', f.url());
-            return;
+            captchaFrame = f;
+            foundPuzzle = true;
+            break;
           }
         } catch {}
       }
-      throw e;
-    });
+      if (foundPuzzle) break;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    if (!foundPuzzle) throw new Error('Waiting failed: 20000ms exceeded');
+    console.log('[debug] captcha frame:', captchaFrame.url());
     console.log('[step] solving slide');
-    const solved = await solveSlide(page);
+    const solved = await solveSlide(page, captchaFrame);
     if (!solved) throw new Error('slide captcha not solved after 4 attempts');
 
     console.log('[step] submitting');
