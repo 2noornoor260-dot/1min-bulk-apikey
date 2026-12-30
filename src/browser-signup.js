@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+
+const SIGNUP_URL = 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
+const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
+
+function findChrome() {
+  const cands = [
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/chrome',
+    '/opt/google/chrome/chrome',
+  ].filter(Boolean);
+  for (const c of cands) { try { fs.accessSync(c, fs.constants.X_OK); return c; } catch {} }
+  const base = (process.env.HOME || '') + '/.cache/puppeteer/chrome';
+  try {
+    for (const d of fs.readdirSync(base)) {
+      const p = `${base}/${d}/chrome-linux64/chrome`;
+      try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {}
+    }
+  } catch {}
+  throw Object.assign(new Error('no Chrome found — set CHROME_PATH'), { code: 'no-chrome' });
+}
+
+function analysePuzzle() {
+  const img = [...document.querySelectorAll('img')]
+    .map((i) => ({ i, r: i.getBoundingClientRect() }))
+    .filter((o) => o.r.width > 150 && o.r.height > 80)
+    .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0];
+  if (!img) return { ok: false, why: 'no puzzle image' };
+  const c = document.createElement('canvas');
+  c.width = img.i.naturalWidth || img.r.width;
+  c.height = img.i.naturalHeight || img.r.height;
+  const ctx = c.getContext('2d');
+  try { ctx.drawImage(img.i, 0, 0, c.width, c.height); } catch (e) { return { ok: false, why: 'tainted canvas' }; }
+  let data;
+  try { data = ctx.getImageData(0, 0, c.width, c.height).data; } catch (e) { return { ok: false, why: 'tainted canvas' }; }
+  const W = c.width, H = c.height;
+  const colMean = new Float64Array(W);
+  for (let x = 0; x < W; x++) {
+    let s = 0;
+    for (let y = 0; y < H; y++) {
+      const p = (y * W + x) * 4;
+      s += 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    }
+    colMean[x] = s / H;
+  }
+  const win = Math.max(20, Math.floor(W / 8));
+  const base = new Float64Array(W);
+  for (let x = 0; x < W; x++) {
+    let s = 0, n = 0;
+    for (let k = -win; k <= win; k++) { const j = x + k; if (j >= 0 && j < W) { s += colMean[j]; n++; } }
+    base[x] = s / n;
+  }
+  let darkX = 0, darkN = 0, lightX = 0, lightN = 0;
+  for (let x = 0; x < W; x++) {
+    const d = colMean[x] - base[x];
+    if (d < -18) { darkX += x; darkN++; }
+    if (d > 18) { lightX += x; lightN++; }
+  }
+  if (!darkN || !lightN) return { ok: false, why: 'no blobs' };
+  const xp = darkX / darkN, xg = lightX / lightN;
+  const delta = xg - xp;
+  if (Math.abs(delta) < 5 || Math.abs(delta) > W * 0.9) return { ok: false, why: 'bad delta ' + delta };
+  return { ok: true, delta, xp, xg, W };
+}
+
+async function dragSlider(page, delta) {
+  const handle = await page.evaluateHandle(() => {
+    const els = [...document.querySelectorAll('div,button,span')]
+      .filter((e) => {
+        const r = e.getBoundingClientRect();
+        if (r.width < 30 || r.width > 90 || r.height < 30 || r.height > 70) return false;
+        const bg = getComputedStyle(e).backgroundColor;
+        return /»|>>|→/.test(e.textContent || '') || /0, 102, 255|37, 99, 235|59, 130, 246/.test(bg);
+      });
+    return els[0] || null;
+  });
+  const el = handle.asElement();
+  if (!el) throw new Error('slider handle not found');
+  const box = await el.boundingBox();
+  if (!box) throw new Error('slider handle has no box');
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  const steps = 28;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const ease = 1 - Math.pow(1 - t, 3);
+    const jitter = (Math.random() - 0.5) * 2;
+    await page.mouse.move(box.x + box.width / 2 + delta * ease + jitter, y + (Math.random() - 0.5) * 1.5);
+    await new Promise((r) => setTimeout(r, 8 + Math.random() * 14));
+  }
+  await page.mouse.up();
+}
+
+async function solveSlide(page) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const a = await page.evaluate(analysePuzzle);
+    if (a.ok) {
+      await dragSlider(page, a.delta);
+      const gone = await page.waitForFunction(
+        () => !/Slide to complete the puzzle/i.test(document.body.innerText),
+        { timeout: 6000 }
+      ).then(() => true).catch(() => false);
+      if (gone) return true;
+    }
+    await page.evaluate(() => {
+      const r = [...document.querySelectorAll('button,[role=button],svg,span,div')].find((e) =>
+        /refresh|reload|↻|rotate/i.test(((e.getAttribute && (e.getAttribute('aria-label') || '')) + ' ' + (e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className)) || '')
+      );
+      const btn = r && (r.closest('button,[role=button]') || r);
+      if (btn) btn.click();
+    });
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  return false;
+}
+
+function loadPuppeteer() {
+  try { return require('puppeteer-core'); } catch {}
+  try { return require(process.cwd() + '/node_modules/puppeteer-core'); } catch {}
+  throw new Error('puppeteer-core not found');
+}
+
+async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
+  const puppeteer = loadPuppeteer();
+  const browser = await puppeteer.launch({
+    executablePath: findChrome(),
+    headless: 'new',
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: [
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled',
+      '--window-size=1280,900',
+      '--hide-scrollbars',
+      '--mute-audio',
+      '--disable-extensions',
+      '--no-first-run',
+    ],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.goto(SIGNUP_URL, { waitUntil: 'networkidle2', timeout: timeoutMs });
+
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll('button,a')].find((e) => /sign ?up/i.test(e.textContent || ''));
+      if (b) b.click();
+    });
+    await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 20000 });
+
+    await page.evaluate((email, userName, teamName, ref) => {
+      const set = (el, v) => {
+        const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        s.call(el, v);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const inputs = [...document.querySelectorAll('input')].filter((i) => i.type !== 'hidden' && i.offsetParent);
+      const refInput = inputs.find((i) => (i.value || '').includes(ref));
+      if (refInput && !refInput.value) set(refInput, ref);
+      const emailInput = inputs.find((i) => i.type === 'email') || inputs[inputs.length - 1];
+      const rest = inputs.filter((i) => i !== refInput && i !== emailInput);
+      if (rest[0]) set(rest[0], userName);
+      if (rest[1]) set(rest[1], teamName);
+      if (emailInput) set(emailInput, email);
+    }, email, userName, teamName, REFERRER_ID);
+
+    await page.evaluate(() => {
+      const el = [...document.querySelectorAll('label,div,span,input')]
+        .find((e) => /i am human/i.test(e.textContent || '') || (e.type === 'checkbox' && e.offsetParent));
+      if (el) (el.tagName === 'INPUT' ? el : el.querySelector('input') || el).click();
+    });
+
+    await page.waitForFunction(() => /Slide to complete the puzzle/i.test(document.body.innerText), { timeout: 20000 });
+    const solved = await solveSlide(page);
+    if (!solved) throw new Error('slide captcha not solved after 4 attempts');
+
+    const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll('button')].find((e) => /sign ?up/i.test(e.textContent || '') && !e.disabled);
+      if (b) b.click();
+    });
+    const resp = await respPromise;
+    const status = resp.status();
+    const text = await resp.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status, json, text: text.slice(0, 300) };
+  } finally {
+    await browser.close();
+  }
+}
+
+module.exports = { browserSignup, SIGNUP_URL, REFERRER_ID };
+
+if (require.main === module) {
+  const email = process.argv[2] || `test-${Date.now()}@inbound-mailtrap.io`;
+  browserSignup({ email, userName: 'TestUser', teamName: 'TestTeam' })
+    .then((r) => { console.log(JSON.stringify(r, null, 2)); process.exit(r.status === 200 ? 0 : 1); })
+    .catch((e) => { console.error('[fatal]', e.message); process.exit(1); });
+}

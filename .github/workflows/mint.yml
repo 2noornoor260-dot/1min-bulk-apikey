@@ -1,0 +1,62 @@
+# .github/workflows/mint.yml
+name: mint-keys
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: 'accounts per job (keep <= 3 per IP)'
+        default: '2'
+
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install puppeteer-core if missing
+        run: |
+          if [ ! -d node_modules/puppeteer-core ]; then
+            npm init -y >/dev/null 2>&1
+            npm install --no-save puppeteer-core
+          fi
+
+      - name: Mint accounts (headless Chrome, via referral link)
+        env:
+          ONEMIN_MAILTRAP_TOKEN: ${{ secrets.MAILTRAP_TOKEN }}
+          CHROME_PATH: /usr/bin/google-chrome
+        run: node src/cli.js --count ${{ inputs.count }} --browser --gap 8000
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keys-${{ matrix.job }}
+          path: |
+            keys.txt
+            accounts.json
+          if-no-files-found: ignore
+
+  merge:
+    needs: mint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: keys-*
+          path: all
+      - name: Merge keys
+        run: |
+          cat all/keys-*/keys.txt 2>/dev/null | sort -u > keys.txt || true
+          echo "merged $(wc -l < keys.txt) unique keys"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: keys-all
+          path: keys.txt
