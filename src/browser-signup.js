@@ -166,12 +166,14 @@ async function collectSlideDom(targetFrame, attempt) {
         pnode = pnode.parentElement;
       }
     }
+    const imageAreaEl = document.querySelector('.tencent-captcha-dy__image-area');
     return {
       rootBox: rectOf(root.getBoundingClientRect()),
       rootClass: typeof root.className === 'string' ? root.className.slice(0, 160) : '',
       rootOuterHTML: clean(root.outerHTML || '', 1800),
       elements,
       key: {
+        imageArea: describe(imageAreaEl),
         bg: describe(bgEl),
         piece: describe(pieceEl),
         handle: describe(handleEl),
@@ -280,17 +282,21 @@ async function dragSlider(page, targetFrame, dragPx, handleBox) {
   if (!box) throw new Error('slider handle has no box');
   const y = box.y + box.height / 2;
   const startX = box.x + box.width / 2;
+  const distance = Math.abs(dragPx);
+  const duration = Math.max(950, Math.min(2200, 750 + distance * 4.5));
+  const steps = Math.max(32, Math.round(duration / 28));
   await page.mouse.move(startX, y);
   await page.mouse.down();
-  const steps = Math.max(26, Math.min(48, Math.round(Math.abs(dragPx) / 6) + 14));
+  await sleep(120 + Math.random() * 120);
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
-    const ease = 1 - Math.pow(1 - t, 3);
-    const jitter = (Math.random() - 0.5) * 1.5;
-    await page.mouse.move(startX + dragPx * ease + jitter, y + (Math.random() - 0.5) * 1.2);
-    await sleep(8 + Math.random() * 10);
+    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    const jitterX = i === steps ? 0 : (Math.random() - 0.5) * 1.2;
+    const jitterY = i === steps ? 0 : (Math.random() - 0.5) * 0.9;
+    await page.mouse.move(startX + dragPx * ease + jitterX, y + jitterY);
+    await sleep(Math.max(8, duration / steps + (Math.random() - 0.5) * 8));
   }
-  await sleep(120);
+  await sleep(160 + Math.random() * 160);
   await page.mouse.up();
 }
 
@@ -370,9 +376,11 @@ async function solveSlide(page, targetFrame = page) {
     try {
       const dom = await collectSlideDom(targetFrame, attempt);
       const key = dom.key || {};
-      const puzzleBox = key.bg && key.bg.box && key.bg.box.width >= 100 && key.bg.box.height >= 60
-        ? key.bg.box
-        : (dom.rootBox && dom.rootBox.width >= 200 && dom.rootBox.height >= 150 ? dom.rootBox : null);
+      const puzzleBox = key.imageArea && key.imageArea.box && key.imageArea.box.width >= 100 && key.imageArea.box.height >= 60
+        ? key.imageArea.box
+        : (key.bg && key.bg.box && key.bg.box.width >= 100 && key.bg.box.height >= 60
+          ? key.bg.box
+          : (dom.rootBox && dom.rootBox.width >= 200 && dom.rootBox.height >= 150 ? dom.rootBox : null));
       if (!puzzleBox) {
         console.log(`[slide] attempt=${attempt} pieceX=null gapX=null delta=null scale=null result=analysis-failed(no-bg-box)`);
         if (attempt < MAX_ATTEMPTS) {
