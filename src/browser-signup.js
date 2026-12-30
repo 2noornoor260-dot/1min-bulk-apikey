@@ -760,6 +760,152 @@ async function locateHumanCheckbox(page) {
   });
 }
 
+async function inspectSubmitState(page) {
+  return page.evaluate(() => {
+    const rectOf = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const s = getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+    };
+    const isDisabled = (el) => {
+      const cls = typeof el.className === 'string' ? el.className : '';
+      return !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || /disabled/i.test(cls));
+    };
+    const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
+    const scope = modal || document.body;
+    const modalText = scope ? (scope.innerText || '') : '';
+    const expired = /unavailable or expired|Retry security check/i.test(modalText);
+
+    let retryEl = null;
+    if (modal) {
+      const pool = [...scope.querySelectorAll('button, [role="button"], a')].filter((el) => {
+        if (!visible(el)) return false;
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!/retry security check/i.test(txt)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width <= 400 && r.height <= 100;
+      });
+      if (!pool.length) {
+        const pool2 = [...scope.querySelectorAll('div, span')].filter((el) => {
+          if (!visible(el)) return false;
+          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!/retry security check/i.test(txt)) return false;
+          const r = el.getBoundingClientRect();
+          return r.width <= 400 && r.height <= 100;
+        });
+        pool.push(...pool2);
+      }
+      pool.sort((a, b) => {
+        const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+        return ra.width * ra.height - rb.width * rb.height;
+      });
+      retryEl = pool[0] || null;
+    }
+    let retry = null;
+    if (retryEl) {
+      retryEl.setAttribute('data-ai-retry-security', '1');
+      const r = retryEl.getBoundingClientRect();
+      retry = {
+        tag: retryEl.tagName,
+        text: (retryEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        box: rectOf(r),
+        outerHTML: (retryEl.outerHTML || '').slice(0, 500),
+      };
+    }
+
+    let button = null;
+    const buttons = [];
+    if (modal) {
+      const all = [...modal.querySelectorAll('button, [role="button"], input[type="submit"]')].filter(visible);
+      for (const el of all) {
+        const r = el.getBoundingClientRect();
+        buttons.push({
+          tag: el.tagName,
+          text: (el.textContent || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 50),
+          disabled: isDisabled(el),
+          box: rectOf(r),
+        });
+      }
+      const cands = all.filter((el) => {
+        const txt = (el.textContent || el.value || '').replace(/\s+/g, ' ').trim();
+        const aria = el.getAttribute('aria-label') || '';
+        return /^sign\s*up$/i.test(txt) || /^sign\s*up$/i.test(aria);
+      });
+      cands.sort((a, b) => {
+        const ad = isDisabled(a), bd = isDisabled(b);
+        if (ad !== bd) return ad ? 1 : -1;
+        return 0;
+      });
+      const btnEl = cands[0] || null;
+      if (btnEl) {
+        btnEl.setAttribute('data-ai-signup-submit', '1');
+        const r = btnEl.getBoundingClientRect();
+        button = {
+          tag: btnEl.tagName,
+          text: (btnEl.textContent || btnEl.value || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+          cls: typeof btnEl.className === 'string' ? btnEl.className.slice(0, 160) : '',
+          disabled: isDisabled(btnEl),
+          box: rectOf(r),
+          outerHTML: (btnEl.outerHTML || '').slice(0, 500),
+        };
+      }
+    }
+    return { modalFound: !!modal, modalText: modalText.slice(0, 300), expired, retry, button, buttons };
+  });
+}
+
+async function retrySecurityCheck(page, state) {
+  if (state && state.retry && state.retry.box && state.retry.box.width > 0 && state.retry.box.height > 0) {
+    const rx = state.retry.box.x + state.retry.box.width / 2;
+    const ry = state.retry.box.y + state.retry.box.height / 2;
+    console.log('[debug] clicking Retry security check at:', JSON.stringify({ x: rx, y: ry }));
+    await page.mouse.click(rx, ry);
+  } else {
+    console.log('[debug] Retry security check box missing; trying DOM click');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-ai-retry-security="1"]');
+      if (el) el.click();
+    });
+  }
+  await new Promise((r) => setTimeout(r, 800));
+  const human = await locateHumanCheckbox(page);
+  if (human.found) {
+    const hp = human.checkboxCandidate ? human.checkboxCandidate.center : human.fallbackClick;
+    console.log('[step] re-clicking I am human after retry at:', JSON.stringify({ x: hp.x, y: hp.y }));
+    await page.mouse.click(hp.x, hp.y);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+async function waitAndSolveCaptcha(page) {
+  console.log('[step] waiting slide puzzle');
+  let captchaFrame = page;
+  const deadline = Date.now() + 20000;
+  let foundPuzzle = false;
+  while (Date.now() < deadline) {
+    for (const f of page.frames()) {
+      try {
+        const has = await f.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''));
+        if (has) {
+          captchaFrame = f;
+          foundPuzzle = true;
+          break;
+        }
+      } catch {}
+    }
+    if (foundPuzzle) break;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (!foundPuzzle) throw new Error('Waiting failed: 20000ms exceeded');
+  console.log('[debug] captcha frame:', captchaFrame.url());
+  console.log('[step] solving slide');
+  const solved = await solveSlide(page, captchaFrame);
+  if (!solved) throw new Error('slide captcha not solved after 5 attempts');
+}
+
 function loadPuppeteer() {
   try { return require('puppeteer-core'); } catch {}
   try { return require(process.cwd() + '/node_modules/puppeteer-core'); } catch {}
@@ -895,37 +1041,91 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       console.log('[debug] screenshot failed:', err.message);
     }
 
-    console.log('[step] waiting slide puzzle');
-    let captchaFrame = page;
-    const deadline = Date.now() + 20000;
-    let foundPuzzle = false;
-    while (Date.now() < deadline) {
-      for (const f of page.frames()) {
-        try {
-          const has = await f.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''));
-          if (has) {
-            captchaFrame = f;
-            foundPuzzle = true;
-            break;
-          }
-        } catch {}
+    let captchaRetried = false;
+    let submitInfo = null;
+    for (let round = 0; round < 2; round++) {
+      await waitAndSolveCaptcha(page);
+      await new Promise((r) => setTimeout(r, 900));
+      let state = await inspectSubmitState(page);
+      console.log('[debug] submit state:', JSON.stringify({ modalFound: state.modalFound, expired: state.expired, retry: state.retry, button: state.button }));
+      if (state.buttons && state.buttons.length) console.log('[debug] modal buttons:', JSON.stringify(state.buttons));
+      if (state.expired || state.retry) {
+        if (!captchaRetried) {
+          console.log('[step] security check unavailable/expired before submit — retrying captcha once');
+          captchaRetried = true;
+          await retrySecurityCheck(page, state);
+          continue;
+        }
+        console.log('[debug] security check still expired after one captcha retry');
       }
-      if (foundPuzzle) break;
-      await new Promise((r) => setTimeout(r, 400));
+      if (state.button && state.button.disabled) {
+        for (let i = 0; i < 12; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          state = await inspectSubmitState(page);
+          if (state.expired) break;
+          if (state.button && !state.button.disabled) break;
+        }
+        console.log('[debug] submit state after wait:', JSON.stringify({ expired: state.expired, button: state.button }));
+        if (state.expired && !captchaRetried) {
+          console.log('[step] security check expired while waiting for Sign Up — retrying captcha once');
+          captchaRetried = true;
+          await retrySecurityCheck(page, state);
+          continue;
+        }
+      }
+      if (!state.button) {
+        console.log('[debug] modal Sign Up button not found; modalText:', JSON.stringify(state.modalText));
+        throw new Error('modal Sign Up button not found');
+      }
+      console.log('[step] modal Sign Up button before click:', JSON.stringify({
+        text: state.button.text,
+        disabled: state.button.disabled,
+        box: state.button.box,
+        tag: state.button.tag,
+        cls: state.button.cls,
+      }));
+      submitInfo = state.button;
+      break;
     }
-    if (!foundPuzzle) throw new Error('Waiting failed: 20000ms exceeded');
-    console.log('[debug] captcha frame:', captchaFrame.url());
-    console.log('[step] solving slide');
-    const solved = await solveSlide(page, captchaFrame);
-    if (!solved) throw new Error('slide captcha not solved after 5 attempts');
+    if (!submitInfo) throw new Error('modal Sign Up button not found');
 
-    console.log('[step] submitting');
+    const signupResponses = [];
+    const onResponse = (resp) => {
+      const url = resp.url();
+      if (/signup/i.test(url)) {
+        console.log('[debug] signup response:', JSON.stringify({ status: resp.status(), url }));
+        signupResponses.push({ status: resp.status(), url });
+      }
+    };
+    const onRequestFailed = (req) => {
+      if (/signup/i.test(req.url())) {
+        const f = req.failure();
+        console.log('[debug] signup request failed:', JSON.stringify({ error: f ? f.errorText : 'unknown', url: req.url() }));
+      }
+    };
+    page.on('response', onResponse);
+    page.on('requestfailed', onRequestFailed);
     const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
-    await page.evaluate(() => {
-      const b = [...document.querySelectorAll('button')].find((e) => /sign ?up/i.test(e.textContent || '') && !e.disabled);
-      if (b) b.click();
-    });
-    const resp = await respPromise;
+    if (!submitInfo.disabled && submitInfo.box && submitInfo.box.width > 0 && submitInfo.box.height > 0) {
+      const sx = submitInfo.box.x + submitInfo.box.width / 2;
+      const sy = submitInfo.box.y + submitInfo.box.height / 2;
+      console.log('[step] clicking modal Sign Up button at:', JSON.stringify({ x: sx, y: sy }));
+      await page.mouse.click(sx, sy);
+    } else {
+      console.log('[step] modal Sign Up button disabled or missing box; clicking via DOM');
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-ai-signup-submit="1"]');
+        if (el) el.click();
+      });
+    }
+    let resp;
+    try {
+      resp = await respPromise;
+    } finally {
+      page.off('response', onResponse);
+      page.off('requestfailed', onRequestFailed);
+    }
+    console.log('[debug] signup response captured:', JSON.stringify({ status: resp.status(), url: resp.url(), count: signupResponses.length }));
     const status = resp.status();
     const text = await resp.text();
     let json = null;
