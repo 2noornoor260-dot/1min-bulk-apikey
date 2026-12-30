@@ -269,7 +269,7 @@ async function signUp(exit, index) {
         : MAIL_PROVIDER === 'static'
           ? await mailboxStatic()
           : await mailbox(exit);
-  const email = box.email;
+  let email = box.email;
   const userName = randName();
   const teamName = randName();
 
@@ -280,6 +280,16 @@ async function signUp(exit, index) {
     console.log('[debug] browser signup json:', JSON.stringify(r.json || r.text).slice(0, 2500));
     if (r.status === 429) throw new Error(`signup rate-limited on this exit: ${r.text} (rotate the exit)`);
     if (r.status !== 200) throw new Error(`browser signup HTTP ${r.status}: ${r.text}`);
+    const storedEmail = r.json && r.json.user && r.json.user.email;
+    if (storedEmail && storedEmail !== email) {
+      console.log('[debug] signup normalized email:', storedEmail);
+      email = storedEmail;
+      if (MAIL_PROVIDER === 'emailnator') {
+        box.inboxId = email;
+        box.address = email;
+        box.email = email;
+      }
+    }
     teamUuid = r.json && (
       (r.json.teams && r.json.teams[0] && r.json.teams[0].team && r.json.teams[0].team.uuid) ||
       (r.json.user && r.json.user.teams && r.json.user.teams[0] && r.json.user.teams[0].team && r.json.user.teams[0].team.uuid)
@@ -312,9 +322,11 @@ async function signUp(exit, index) {
           : await pollMail(exit, box, { filter: mailFilter });
   if (!pw.code) console.log('[debug] mail seen:', JSON.stringify((pw.seen || []).slice(0, 5)));
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
+  console.log(`[step] logging in as ${email} with initial password (len=${pw.code.length})`);
   const li = await exitJson(exit, `${API}/auth/login`, { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
+  console.log('[debug] login response:', li.status, li.text.slice(0, 300));
   const token2 = li.json && li.json.user && li.json.user.token;
-  if (!token2) throw new Error(`login HTTP ${li.status}: ${li.text.slice(0, 160)}`);
+  if (!token2) throw new Error(`login HTTP ${li.status}: ${li.text.slice(0, 200)}`);
   const teamId = (li.json.user.teams[0] && li.json.user.teams[0].teamId) || teamUuid;
   const created = await exitJson(exit, `${API}/api/teams/${teamId}/keys`, {
     method: 'POST', headers: { ...PANEL_HEADERS, 'X-Auth-Token': `Bearer ${token2}` }, body: {},

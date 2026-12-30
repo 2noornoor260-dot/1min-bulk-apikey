@@ -16,7 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { job: 1, mail: emailnator, email: 'kentkouh@gmail.com' }
+          - { job: 1, mail: emailnator, email: 'zynxzein10@gmail.com' }
+          - { job: 2, mail: emailnator, email: 'trick181988@gmail.com' }
+          - { job: 3, mail: emailnator, email: 'vinceomaluba@gmail.com' }
+          - { job: 4, mail: emailnator, email: 'bonnaborrez@gmail.com' }
+          - { job: 5, mail: emailnator, email: 'maeselaqunta@gmail.com' }
     steps:
       - uses: actions/checkout@v4
 
