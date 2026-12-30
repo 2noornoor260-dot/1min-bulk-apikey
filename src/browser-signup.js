@@ -121,6 +121,232 @@ async function solveSlide(page, targetFrame = page) {
   return false;
 }
 
+async function dismissOnboarding(page) {
+  const info = await page.evaluate(() => {
+    const rectOf = (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    };
+    const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let tn = null;
+    let n;
+    while ((n = tw.nextNode())) {
+      if ((n.textContent || '').includes('Workspace Management')) { tn = n; break; }
+    }
+    if (!tn) return { found: false };
+    let node = tn.parentElement;
+    let closeEl = null;
+    let popupEl = null;
+    for (let depth = 0; node && depth < 8; depth++, node = node.parentElement) {
+      if (node === document.body || node === document.documentElement) break;
+      const nr = node.getBoundingClientRect();
+      if (nr.width > 700 || nr.height > 700) break;
+      const cands = [...node.querySelectorAll('button, [role="button"], [class*="close" i], [aria-label*="close" i], [title*="close" i], svg, div, span')]
+        .filter((el) => {
+          if (el === node) return false;
+          const r = el.getBoundingClientRect();
+          if (r.width < 6 || r.height < 6 || r.width > 80 || r.height > 80) return false;
+          const cls = typeof el.className === 'string' ? el.className : '';
+          const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + cls + ' ' + (el.textContent || '')).trim();
+          return /close|dismiss|إغلاق|×|✕|✖/i.test(label);
+        });
+      if (cands.length) {
+        const score = (el) => {
+          const r = el.getBoundingClientRect();
+          return Math.abs(r.y - nr.y) + Math.abs((nr.x + nr.width) - (r.x + r.width));
+        };
+        cands.sort((a, b) => score(a) - score(b));
+        closeEl = cands[0];
+        popupEl = node;
+        break;
+      }
+    }
+    if (!closeEl) return { found: true, closed: false, titleBox: rectOf(tn.parentElement) };
+    closeEl.setAttribute('data-ai-onboarding-close', '1');
+    return {
+      found: true,
+      closed: false,
+      popupBox: rectOf(popupEl),
+      closeBox: rectOf(closeEl),
+      closeTag: closeEl.tagName,
+      closeClass: typeof closeEl.className === 'string' ? closeEl.className.slice(0, 120) : '',
+      closeLabel: ((closeEl.getAttribute('aria-label') || '') + ' ' + (closeEl.textContent || '')).trim().slice(0, 60),
+      popupOuterHTML: (popupEl.outerHTML || '').slice(0, 1200),
+    };
+  });
+  if (!info.found) return info;
+  if (!info.closeBox) {
+    console.log('[debug] onboarding found but close button not found:', JSON.stringify(info));
+    return info;
+  }
+  const x = info.closeBox.x + info.closeBox.width / 2;
+  const y = info.closeBox.y + info.closeBox.height / 2;
+  console.log('[debug] onboarding close X:', JSON.stringify({ ...info, click: { x, y } }));
+  await page.mouse.click(x, y);
+  await new Promise((r) => setTimeout(r, 700));
+  const stillVisible = await page.evaluate(() => /Workspace Management/.test(document.body ? document.body.innerText : ''));
+  if (stillVisible) {
+    await page.evaluate(() => {
+      const btn = document.querySelector('[data-ai-onboarding-close]');
+      if (btn) btn.click();
+    });
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const closed = !(await page.evaluate(() => /Workspace Management/.test(document.body ? document.body.innerText : '')));
+  return { ...info, closed };
+}
+
+async function locateHumanCheckbox(page) {
+  return page.evaluate(() => {
+    const rectOf = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
+    const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
+    const modalFound = modal !== document.body;
+
+    const shadowHosts = [];
+    const scanShadow = (root) => {
+      let els = [];
+      try { els = [...root.querySelectorAll('*')]; } catch {}
+      for (const el of els) {
+        if (el.shadowRoot) {
+          shadowHosts.push({
+            tag: el.tagName,
+            id: el.id || '',
+            cls: typeof el.className === 'string' ? el.className.slice(0, 120) : '',
+            text: (el.shadowRoot.textContent || '').trim().slice(0, 200),
+          });
+          scanShadow(el.shadowRoot);
+        }
+      }
+    };
+    scanShadow(modal);
+
+    const findTextNode = (root, visited) => {
+      if (visited.has(root)) return null;
+      visited.add(root);
+      let tw;
+      try { tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); } catch { return null; }
+      let n;
+      while ((n = tw.nextNode())) {
+        if (/i\s*am\s*human/i.test((n.textContent || '').replace(/\s+/g, ' '))) return n;
+      }
+      let els = [];
+      try { els = [...root.querySelectorAll('*')]; } catch {}
+      for (const el of els) {
+        if (el.shadowRoot) {
+          const found = findTextNode(el.shadowRoot, visited);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+
+    let textNode = findTextNode(modal, new Set());
+    let searchScope = 'modal';
+    if (!textNode && modal !== document.body) {
+      textNode = findTextNode(document.body, new Set());
+      searchScope = 'document';
+    }
+    if (!textNode) {
+      return {
+        found: false,
+        searchScope,
+        modalFound,
+        modalRect: modalFound ? rectOf(modal.getBoundingClientRect()) : null,
+        shadowHosts,
+      };
+    }
+
+    const textEl = textNode.parentElement || (textNode.parentNode && textNode.parentNode.host) || document.body;
+    const rootNode = textEl.getRootNode();
+    const inShadowRoot = typeof ShadowRoot !== 'undefined' && rootNode instanceof ShadowRoot;
+    const host = inShadowRoot ? rootNode.host : null;
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const textBox = rectOf(range.getBoundingClientRect());
+    const textElBox = rectOf(textEl.getBoundingClientRect());
+    const cy = textBox.y + textBox.height / 2;
+    const fallbackClick = { x: textBox.x - 24, y: cy };
+    const elementOuterHTML = textEl.outerHTML || '';
+    const parentEl = textEl.parentElement && textEl.parentElement !== document.body ? textEl.parentElement : null;
+    const parentOuterHTML = parentEl ? parentEl.outerHTML : '';
+
+    const candidates = [];
+    const seen = new Set();
+    const addCandidate = (el, why) => {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      if (el === textEl || el.contains(textEl) || textEl.contains(el)) return;
+      const r = el.getBoundingClientRect();
+      if (r.width < 8 || r.width > 60 || r.height < 8 || r.height > 60) return;
+      const cyEl = r.y + r.height / 2;
+      if (Math.abs(cyEl - cy) > 30) return;
+      if (r.x + r.width > textBox.x + 10) return;
+      if (r.x + r.width < textBox.x - 120) return;
+      const dist = Math.hypot((r.x + r.width / 2) - fallbackClick.x, cyEl - cy);
+      candidates.push({
+        why,
+        tag: el.tagName,
+        type: el.getAttribute('type') || '',
+        role: el.getAttribute('role') || '',
+        aria: el.getAttribute('aria-label') || '',
+        cls: typeof el.className === 'string' ? el.className.slice(0, 120) : '',
+        rect: rectOf(r),
+        center: { x: r.x + r.width / 2, y: cyEl },
+        dist: Math.round(dist),
+      });
+    };
+
+    const searchRoots = new Set([rootNode, modal, document]);
+    for (const root of searchRoots) {
+      let els = [];
+      try {
+        els = [...root.querySelectorAll('input[type="checkbox"], [role="checkbox"], [class*="checkbox" i], [id*="checkbox" i], [aria-label*="checkbox" i], [class*="check-" i], label')];
+      } catch {}
+      for (const el of els) {
+        if (el.tagName === 'LABEL') {
+          const inp = el.querySelector('input[type="checkbox"], [role="checkbox"]');
+          if (inp) addCandidate(inp, 'label-input');
+          continue;
+        }
+        addCandidate(el, 'explicit-checkbox');
+      }
+    }
+    let cur = textEl;
+    for (let depth = 0; cur && depth < 3; depth++, cur = cur.parentElement) {
+      let sib = cur.previousElementSibling;
+      let count = 0;
+      while (sib && count < 4) {
+        addCandidate(sib, 'previous-sibling');
+        sib = sib.previousElementSibling;
+        count++;
+      }
+    }
+    candidates.sort((a, b) => a.dist - b.dist);
+    return {
+      found: true,
+      searchScope,
+      modalFound,
+      modalRect: rectOf(modal.getBoundingClientRect()),
+      tag: textEl.tagName,
+      text: (textEl.textContent || '').trim().slice(0, 120),
+      textNode: (textNode.textContent || '').trim().slice(0, 120),
+      inShadowRoot,
+      shadowHost: host ? { tag: host.tagName, id: host.id || '', cls: typeof host.className === 'string' ? host.className.slice(0, 120) : '' } : null,
+      textBox,
+      textElBox,
+      parentTag: parentEl ? parentEl.tagName : null,
+      parentClass: parentEl && typeof parentEl.className === 'string' ? parentEl.className.slice(0, 120) : '',
+      elementOuterHTML: elementOuterHTML.slice(0, 3000),
+      elementOuterHTMLLength: elementOuterHTML.length,
+      parentOuterHTML: parentOuterHTML.slice(0, 4000),
+      parentOuterHTMLLength: parentOuterHTML.length,
+      shadowHosts,
+      fallbackClick,
+      checkboxCandidate: candidates[0] || null,
+    };
+  });
+}
+
 function loadPuppeteer() {
   try { return require('puppeteer-core'); } catch {}
   try { return require(process.cwd() + '/node_modules/puppeteer-core'); } catch {}
@@ -190,104 +416,65 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] filled:', JSON.stringify(filledInfo));
 
     await new Promise((r) => setTimeout(r, 2000));
-    console.log('[step] inspecting iframes after fill');
-    const modalRect = await page.evaluate(() => {
-      const m = document.querySelector('[role="dialog"], .ant-modal, .modal');
-      if (!m) return null;
-      const r = m.getBoundingClientRect();
-      return { x: r.x, y: r.y, width: r.width, height: r.height };
-    });
-    const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
-    console.log('[debug] modal rect:', JSON.stringify(modalRect));
+    console.log('[step] closing onboarding if present');
+    const onboarding = await dismissOnboarding(page);
+    if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
+    else console.log('[debug] onboarding: not found');
 
-    const iframes = await page.$$('iframe');
-    console.log('[debug] iframe count:', iframes.length);
-    let captchaBox = null;
-    for (let i = 0; i < iframes.length; i++) {
-      const iframe = iframes[i];
-      let box = null;
-      try { box = await iframe.boundingBox(); } catch {}
-      let frameUrl = null;
-      let html = null;
-      try {
-        const frame = await iframe.contentFrame();
-        if (frame) {
-          frameUrl = frame.url();
-          html = await frame.evaluate(() => (document.body ? document.body.innerHTML.slice(0, 200) : ''));
-        }
-      } catch (err) {
-        html = `[error] ${err.message}`;
-      }
-      let src = '';
-      try { src = await iframe.evaluate((e) => e.src || e.getAttribute('src') || ''); } catch {}
-      console.log(`[debug] iframe[${i}]:`, JSON.stringify({ src, frameUrl, box, html }));
-      if (!captchaBox && box && box.width > 100 && box.height > 40) {
-        const insideModal = !modalRect || (
-          box.x >= modalRect.x - 2 &&
-          box.y >= modalRect.y - 2 &&
-          box.x + box.width <= modalRect.x + modalRect.width + 2 &&
-          box.y + box.height <= modalRect.y + modalRect.height + 2
-        );
-        const inViewport = box.x + box.width > 0 && box.y + box.height > 0 &&
-          box.x < viewport.width && box.y < viewport.height;
-        if (insideModal && inViewport) {
-          captchaBox = { index: i, x: box.x, y: box.y, width: box.width, height: box.height };
-        }
-      }
-    }
-    if (!captchaBox) {
-      // Fallback for iframes hidden inside a shadow root that page.$$('iframe') cannot see.
-      for (const f of page.frames()) {
-        if (f === page.mainFrame()) continue;
-        try {
-          const el = await f.frameElement();
-          if (!el) continue;
-          const box = await el.boundingBox();
-          const html = await f.evaluate(() => (document.body ? document.body.innerHTML.slice(0, 200) : ''));
-          console.log('[debug] frameElement:', JSON.stringify({ url: f.url(), box, html }));
-          if (box && box.width > 100 && box.height > 40) {
-            const insideModal = !modalRect || (
-              box.x >= modalRect.x - 2 &&
-              box.y >= modalRect.y - 2 &&
-              box.x + box.width <= modalRect.x + modalRect.width + 2 &&
-              box.y + box.height <= modalRect.y + modalRect.height + 2
-            );
-            const inViewport = box.x + box.width > 0 && box.y + box.height > 0 &&
-              box.x < viewport.width && box.y < viewport.height;
-            if (insideModal && inViewport) {
-              captchaBox = { source: 'frameElement', frame: f.url(), x: box.x, y: box.y, width: box.width, height: box.height };
-              break;
-            }
-          }
-        } catch (err) {
-          console.log('[debug] frameElement error:', err.message);
-        }
-      }
-    }
-    console.log('[debug] captcha iframe box:', JSON.stringify(captchaBox));
-
-    if (captchaBox) {
-      const clickX = captchaBox.x + 28;
-      const clickY = captchaBox.y + captchaBox.height / 2;
-      console.log('[step] clicking I am human checkbox at:', JSON.stringify({ x: clickX, y: clickY }));
-      await page.mouse.click(clickX, clickY);
+    console.log('[step] locating I am human in modal');
+    const human = await locateHumanCheckbox(page);
+    if (human.found) {
+      console.log('[debug] I am human info:', JSON.stringify({
+        searchScope: human.searchScope,
+        modalFound: human.modalFound,
+        modalRect: human.modalRect,
+        tag: human.tag,
+        text: human.text,
+        textNode: human.textNode,
+        textBox: human.textBox,
+        textElBox: human.textElBox,
+        inShadowRoot: human.inShadowRoot,
+        shadowHost: human.shadowHost,
+        shadowHostsCount: human.shadowHosts.length,
+        checkboxCandidate: human.checkboxCandidate,
+        fallbackClick: human.fallbackClick,
+      }));
+      console.log('[debug] I am human element outerHTML:', human.elementOuterHTML + (human.elementOuterHTMLLength > human.elementOuterHTML.length ? ' ...[truncated total ' + human.elementOuterHTMLLength + ']' : ''));
+      console.log('[debug] I am human parent outerHTML:', human.parentOuterHTML ? human.parentOuterHTML + (human.parentOuterHTMLLength > human.parentOuterHTML.length ? ' ...[truncated total ' + human.parentOuterHTMLLength + ']' : '') : 'null');
+      console.log('[debug] modal shadowHosts:', JSON.stringify(human.shadowHosts));
     } else {
-      console.log('[debug] captcha iframe: not found');
+      console.log('[debug] I am human: not found', JSON.stringify({ searchScope: human.searchScope, modalFound: human.modalFound, modalRect: human.modalRect, shadowHosts: human.shadowHosts }));
+    }
+
+    if (human.found) {
+      const clickPoint = human.checkboxCandidate ? human.checkboxCandidate.center : human.fallbackClick;
+      console.log('[step] clicking I am human checkbox at:', JSON.stringify({ x: clickPoint.x, y: clickPoint.y, via: human.checkboxCandidate ? 'checkbox element center' : 'left of text center' }));
+      await page.mouse.click(clickPoint.x, clickPoint.y);
+    } else {
+      console.log('[debug] clicking I am human: skipped (not found)');
     }
 
     await new Promise((r) => setTimeout(r, 3000));
     console.log('[debug] frames after click:', JSON.stringify(page.frames().map((f) => f.url())));
+    const afterClick = await page.evaluate(() => {
+      const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
+      const scope = modal || document.body;
+      const text = scope ? (scope.innerText || '') : '';
+      const bodyText = document.body ? (document.body.innerText || '') : '';
+      return {
+        modalText: text.slice(0, 500),
+        hasHuman: /i\s*am\s*human/i.test(text),
+        hasSlidePuzzle: /Slide to complete the puzzle/i.test(bodyText),
+      };
+    });
+    console.log('[debug] after click text:', afterClick.modalText);
+    console.log('[debug] after click flags:', JSON.stringify({ hasHuman: afterClick.hasHuman, hasSlidePuzzle: afterClick.hasSlidePuzzle }));
     try {
       await page.screenshot({ path: 'debug-after-click.png' });
       console.log('[debug] screenshot saved: debug-after-click.png');
     } catch (err) {
       console.log('[debug] screenshot failed:', err.message);
     }
-    const afterClickText = await page.evaluate(() => {
-      const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
-      return (modal ? modal.innerText : document.body.innerText || '').slice(0, 500);
-    });
-    console.log('[debug] after click text:', afterClickText);
 
     console.log('[step] waiting slide puzzle');
     let captchaFrame = page;
