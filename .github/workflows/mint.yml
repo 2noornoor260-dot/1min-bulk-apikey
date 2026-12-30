@@ -41,6 +41,7 @@ jobs:
           xvfb-run -a node src/cli.js --count ${{ inputs.count }} --browser --gap 8000
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: keys-${{ matrix.job }}
           path: |
@@ -62,6 +63,7 @@ jobs:
           cat all/keys-*/keys.txt 2>/dev/null | sort -u > keys.txt || true
           echo "merged $(wc -l < keys.txt) unique keys"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: keys-all
           path: keys.txt

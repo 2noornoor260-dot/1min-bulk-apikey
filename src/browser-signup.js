@@ -180,14 +180,58 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     }, email, userName, teamName, REFERRER_ID);
 
     console.log('[step] clicking I am human');
-    await page.evaluate(() => {
-      const el = [...document.querySelectorAll('label,div,span,input')]
-        .find((e) => /i am human/i.test(e.textContent || '') || (e.type === 'checkbox' && e.offsetParent));
-      if (el) (el.tagName === 'INPUT' ? el : el.querySelector('input') || el).click();
+    const targetInfo = await page.evaluate(() => {
+      const candidates = [...document.querySelectorAll('button,label,input,span,div')]
+        .filter((e) => {
+          const rect = e.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) return false;
+          const txt = (e.textContent || '').trim();
+          return /i am human/i.test(txt) || (e.tagName === 'INPUT' && e.type === 'checkbox');
+        });
+      // Prefer deepest/smallest element (leaf or smallest area)
+      candidates.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return (ra.width * ra.height) - (rb.width * rb.height);
+      });
+      const el = candidates[0];
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        tagName: el.tagName,
+        textContent: (el.textContent || '').trim().slice(0, 100),
+        box: { x: r.x, y: r.y, width: r.width, height: r.height },
+      };
     });
+    console.log('[debug] I am human target:', JSON.stringify(targetInfo));
+    if (targetInfo && targetInfo.box) {
+      const cx = targetInfo.box.x + targetInfo.box.width / 2;
+      const cy = targetInfo.box.y + targetInfo.box.height / 2;
+      await page.mouse.click(cx, cy);
+    }
+
+    await new Promise((r) => setTimeout(r, 1500));
+    console.log('[debug] frames:', JSON.stringify(page.frames().map((f) => f.url())));
+    const afterClickText = await page.evaluate(() => {
+      const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
+      return (modal ? modal.innerText : document.body.innerText || '').slice(0, 500);
+    });
+    console.log('[debug] after click text:', afterClickText);
 
     console.log('[step] waiting slide puzzle');
-    await page.waitForFunction(() => /Slide to complete the puzzle/i.test(document.body.innerText), { timeout: 20000 });
+    await page.waitForFunction(() => /Slide to complete the puzzle/i.test(document.body.innerText), { timeout: 20000 }).catch(async (e) => {
+      // Also check inside iframes
+      for (const f of page.frames()) {
+        try {
+          const has = await f.evaluate(() => /Slide to complete the puzzle|turnstile|hcaptcha/i.test(document.body ? document.body.innerText : ''));
+          if (has) {
+            console.log('[debug] captcha found in frame:', f.url());
+            return;
+          }
+        } catch {}
+      }
+      throw e;
+    });
     console.log('[step] solving slide');
     const solved = await solveSlide(page);
     if (!solved) throw new Error('slide captcha not solved after 4 attempts');
