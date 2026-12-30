@@ -48,6 +48,7 @@ jobs:
             keys.txt
             accounts.json
             debug-fail.png
+            debug-after-click.png
           if-no-files-found: ignore
 
   merge:
