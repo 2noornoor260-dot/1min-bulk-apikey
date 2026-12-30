@@ -25,6 +25,7 @@ const GAP = parseInt(arg('--gap', BROWSER ? '8000' : '15000'), 10);
 const MT_TOKEN = process.env.ONEMIN_MAILTRAP_TOKEN || arg('--mailtrap-token', '');
 const MT_FOLDER = arg('--mt-folder', '1min-bulk');
 const MAIL_PROVIDER = process.env.MAIL_PROVIDER || arg('--mail-provider', 'mailtrap');
+const STATIC_EMAIL = process.env.STATIC_EMAIL || arg('--static-email', '');
 
 function randName() {
   const a = 'kravitz,vela,nyx,orin,sable,thorne,quill,brisk'.split(',');
@@ -117,6 +118,12 @@ async function pollMail(exit, box, { timeoutMs = 150000, filter }) {
   return { code: null, seen };
 }
 
+async function mailboxStatic() {
+  if (!STATIC_EMAIL) throw new Error('MAIL_PROVIDER=static requires STATIC_EMAIL');
+  console.log(`[mail] static address: ${STATIC_EMAIL}`);
+  return { email: STATIC_EMAIL, address: STATIC_EMAIL, inboxId: STATIC_EMAIL, id: STATIC_EMAIL, provider: 'static' };
+}
+
 async function guerrillaCall(params) {
   const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
   const r = await exitJson(null, `https://api.guerrillamail.com/ajax.php?${qs}`);
@@ -163,7 +170,11 @@ async function pollMailGuerrilla(box, { timeoutMs = 150000, filter }) {
 }
 
 async function signUp(exit, index) {
-  const box = MAIL_PROVIDER === 'guerrilla' ? await mailboxGuerrilla() : await mailbox(exit);
+  const box = MAIL_PROVIDER === 'guerrilla'
+    ? await mailboxGuerrilla()
+    : MAIL_PROVIDER === 'static'
+      ? await mailboxStatic()
+      : await mailbox(exit);
   const email = box.email;
   const userName = randName();
   const teamName = randName();
@@ -191,9 +202,12 @@ async function signUp(exit, index) {
   }
   if (!teamUuid) throw new Error('signup returned no team uuid');
 
+  const mailFilter = (b) => /password to log in|initial access/i.test(b);
   const pw = MAIL_PROVIDER === 'guerrilla'
-    ? await pollMailGuerrilla(box, { filter: (b) => /password to log in|initial access/i.test(b) })
-    : await pollMail(exit, box, { filter: (b) => /password to log in|initial access/i.test(b) });
+    ? await pollMailGuerrilla(box, { filter: mailFilter })
+    : MAIL_PROVIDER === 'static'
+      ? (console.log('[mail] static provider: no mailbox polling, signup acceptance is the only signal'), { code: null, seen: [] })
+      : await pollMail(exit, box, { filter: mailFilter });
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
   const li = await exitJson(exit, `${API}/auth/login`, { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
   const token2 = li.json && li.json.user && li.json.user.token;
