@@ -118,6 +118,42 @@ async function pollMail(exit, box, { timeoutMs = 150000, filter }) {
   return { code: null, seen };
 }
 
+async function tempmailLolCall(method, endpoint, body) {
+  const headers = { Accept: 'application/json', 'User-Agent': 'TempMailPythonAPI/3.0' };
+  if (body != null) headers['Content-Type'] = 'application/json';
+  const r = await exitJson(null, `https://api.tempmail.lol/v2${endpoint}`, { method, body, headers });
+  if (r.status >= 400) throw new Error(`tempmail.lol ${method} ${endpoint} HTTP ${r.status}: ${r.text.slice(0, 160)}`);
+  return r.json || {};
+}
+
+async function mailboxTempmailLol() {
+  const j = await tempmailLolCall('POST', '/inbox/create', { domain: null, prefix: null });
+  if (!j.address || !j.token) throw new Error(`tempmail.lol create failed: ${JSON.stringify(j).slice(0, 160)}`);
+  console.log(`[mail] tempmail.lol address: ${j.address}`);
+  return { email: j.address, address: j.address, inboxId: j.token, id: j.token, provider: 'tempmail_lol' };
+}
+
+async function pollMailTempmailLol(box, { timeoutMs = 150000, filter }) {
+  const t0 = Date.now();
+  const seen = [];
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const j = await tempmailLolCall('GET', `/inbox?token=${encodeURIComponent(box.inboxId)}`);
+      if (j.expired) throw new Error('tempmail.lol token expired');
+      const emails = Array.isArray(j.emails) ? j.emails : [];
+      for (const m of emails) {
+        const body = `${m.subject || ''} ${m.body || ''} ${m.html || ''}`;
+        if (filter && !filter(body)) continue;
+        const code = codeFrom(body);
+        if (code) return { code, seen };
+        seen.push(body.slice(0, 80));
+      }
+    } catch (e) {}
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+  return { code: null, seen };
+}
+
 async function mailboxStatic() {
   if (!STATIC_EMAIL) throw new Error('MAIL_PROVIDER=static requires STATIC_EMAIL');
   console.log(`[mail] static address: ${STATIC_EMAIL}`);
@@ -172,9 +208,11 @@ async function pollMailGuerrilla(box, { timeoutMs = 150000, filter }) {
 async function signUp(exit, index) {
   const box = MAIL_PROVIDER === 'guerrilla'
     ? await mailboxGuerrilla()
-    : MAIL_PROVIDER === 'static'
-      ? await mailboxStatic()
-      : await mailbox(exit);
+    : MAIL_PROVIDER === 'tempmail_lol'
+      ? await mailboxTempmailLol()
+      : MAIL_PROVIDER === 'static'
+        ? await mailboxStatic()
+        : await mailbox(exit);
   const email = box.email;
   const userName = randName();
   const teamName = randName();
@@ -186,7 +224,10 @@ async function signUp(exit, index) {
     console.log('[debug] browser signup json:', JSON.stringify(r.json || r.text).slice(0, 2500));
     if (r.status === 429) throw new Error(`signup rate-limited on this exit: ${r.text} (rotate the exit)`);
     if (r.status !== 200) throw new Error(`browser signup HTTP ${r.status}: ${r.text}`);
-    teamUuid = r.json && r.json.teams && r.json.teams[0] && r.json.teams[0].team && r.json.teams[0].team.uuid;
+    teamUuid = r.json && (
+      (r.json.teams && r.json.teams[0] && r.json.teams[0].team && r.json.teams[0].team.uuid) ||
+      (r.json.user && r.json.user.teams && r.json.user.teams[0] && r.json.user.teams[0].team && r.json.user.teams[0].team.uuid)
+    );
   } else {
     const { REFERRER_ID } = require('./browser-signup');
     const ch = await exitJson(exit, `${API}/auth/signup-challenge`, { method: 'POST', headers: PANEL_HEADERS, body: { email } });
@@ -206,9 +247,12 @@ async function signUp(exit, index) {
   const mailFilter = (b) => /password to log in|initial access/i.test(b);
   const pw = MAIL_PROVIDER === 'guerrilla'
     ? await pollMailGuerrilla(box, { filter: mailFilter })
-    : MAIL_PROVIDER === 'static'
-      ? (console.log('[mail] static provider: no mailbox polling, signup acceptance is the only signal'), { code: null, seen: [] })
-      : await pollMail(exit, box, { filter: mailFilter });
+    : MAIL_PROVIDER === 'tempmail_lol'
+      ? await pollMailTempmailLol(box, { filter: mailFilter })
+      : MAIL_PROVIDER === 'static'
+        ? (console.log('[mail] static provider: no mailbox polling, signup acceptance is the only signal'), { code: null, seen: [] })
+        : await pollMail(exit, box, { filter: mailFilter });
+  if (!pw.code) console.log('[debug] mail seen:', JSON.stringify((pw.seen || []).slice(0, 5)));
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
   const li = await exitJson(exit, `${API}/auth/login`, { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
   const token2 = li.json && li.json.user && li.json.user.token;

@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { job: 1, mail: static, email: 'qa7f29x6g+a2@gmail.com' }
+          - { job: 1, mail: tempmail_lol }
     steps:
       - uses: actions/checkout@v4
 
