@@ -189,42 +189,100 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     }, email, userName, teamName, REFERRER_ID);
     console.log('[debug] filled:', JSON.stringify(filledInfo));
 
-    console.log('[step] clicking I am human');
-    let clickedHuman = false;
-    for (const f of page.frames()) {
-      try {
-        const handle = await f.evaluateHandle(() => {
-          const candidates = [...document.querySelectorAll('input[type="checkbox"],button,label,span,div')]
-            .filter((e) => {
-              const r = e.getBoundingClientRect();
-              if (r.width === 0 || r.height === 0) return false;
-              const txt = (e.textContent || '').trim();
-              return /i am human/i.test(txt) || (e.tagName === 'INPUT' && e.type === 'checkbox');
-            });
-          candidates.sort((a, b) => {
-            const ra = a.getBoundingClientRect();
-            const rb = b.getBoundingClientRect();
-            return (ra.width * ra.height) - (rb.width * rb.height);
-          });
-          return candidates[0] || null;
-        });
-        const el = handle.asElement();
-        if (el) {
-          const box = await el.boundingBox();
-          const meta = await f.evaluate((e) => ({ tagName: e.tagName, text: (e.textContent || '').trim().slice(0, 80) }), el);
-          console.log('[debug] I am human target:', JSON.stringify({ frame: f.url(), ...meta, box }));
-          if (box) {
-            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-            clickedHuman = true;
-            break;
-          }
-        }
-      } catch {}
-    }
-    if (!clickedHuman) console.log('[debug] I am human target: null');
+    await new Promise((r) => setTimeout(r, 2000));
+    console.log('[step] inspecting iframes after fill');
+    const modalRect = await page.evaluate(() => {
+      const m = document.querySelector('[role="dialog"], .ant-modal, .modal');
+      if (!m) return null;
+      const r = m.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    });
+    const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    console.log('[debug] modal rect:', JSON.stringify(modalRect));
 
-    await new Promise((r) => setTimeout(r, 1500));
-    console.log('[debug] frames:', JSON.stringify(page.frames().map((f) => f.url())));
+    const iframes = await page.$$('iframe');
+    console.log('[debug] iframe count:', iframes.length);
+    let captchaBox = null;
+    for (let i = 0; i < iframes.length; i++) {
+      const iframe = iframes[i];
+      let box = null;
+      try { box = await iframe.boundingBox(); } catch {}
+      let frameUrl = null;
+      let html = null;
+      try {
+        const frame = await iframe.contentFrame();
+        if (frame) {
+          frameUrl = frame.url();
+          html = await frame.evaluate(() => (document.body ? document.body.innerHTML.slice(0, 200) : ''));
+        }
+      } catch (err) {
+        html = `[error] ${err.message}`;
+      }
+      let src = '';
+      try { src = await iframe.evaluate((e) => e.src || e.getAttribute('src') || ''); } catch {}
+      console.log(`[debug] iframe[${i}]:`, JSON.stringify({ src, frameUrl, box, html }));
+      if (!captchaBox && box && box.width > 100 && box.height > 40) {
+        const insideModal = !modalRect || (
+          box.x >= modalRect.x - 2 &&
+          box.y >= modalRect.y - 2 &&
+          box.x + box.width <= modalRect.x + modalRect.width + 2 &&
+          box.y + box.height <= modalRect.y + modalRect.height + 2
+        );
+        const inViewport = box.x + box.width > 0 && box.y + box.height > 0 &&
+          box.x < viewport.width && box.y < viewport.height;
+        if (insideModal && inViewport) {
+          captchaBox = { index: i, x: box.x, y: box.y, width: box.width, height: box.height };
+        }
+      }
+    }
+    if (!captchaBox) {
+      // Fallback for iframes hidden inside a shadow root that page.$$('iframe') cannot see.
+      for (const f of page.frames()) {
+        if (f === page.mainFrame()) continue;
+        try {
+          const el = await f.frameElement();
+          if (!el) continue;
+          const box = await el.boundingBox();
+          const html = await f.evaluate(() => (document.body ? document.body.innerHTML.slice(0, 200) : ''));
+          console.log('[debug] frameElement:', JSON.stringify({ url: f.url(), box, html }));
+          if (box && box.width > 100 && box.height > 40) {
+            const insideModal = !modalRect || (
+              box.x >= modalRect.x - 2 &&
+              box.y >= modalRect.y - 2 &&
+              box.x + box.width <= modalRect.x + modalRect.width + 2 &&
+              box.y + box.height <= modalRect.y + modalRect.height + 2
+            );
+            const inViewport = box.x + box.width > 0 && box.y + box.height > 0 &&
+              box.x < viewport.width && box.y < viewport.height;
+            if (insideModal && inViewport) {
+              captchaBox = { source: 'frameElement', frame: f.url(), x: box.x, y: box.y, width: box.width, height: box.height };
+              break;
+            }
+          }
+        } catch (err) {
+          console.log('[debug] frameElement error:', err.message);
+        }
+      }
+    }
+    console.log('[debug] captcha iframe box:', JSON.stringify(captchaBox));
+
+    if (captchaBox) {
+      const clickX = captchaBox.x + 28;
+      const clickY = captchaBox.y + captchaBox.height / 2;
+      console.log('[step] clicking I am human checkbox at:', JSON.stringify({ x: clickX, y: clickY }));
+      await page.mouse.click(clickX, clickY);
+    } else {
+      console.log('[debug] captcha iframe: not found');
+    }
+
+    await new Promise((r) => setTimeout(r, 3000));
+    console.log('[debug] frames after click:', JSON.stringify(page.frames().map((f) => f.url())));
+    try {
+      await page.screenshot({ path: 'debug-after-click.png' });
+      console.log('[debug] screenshot saved: debug-after-click.png');
+    } catch (err) {
+      console.log('[debug] screenshot failed:', err.message);
+    }
     const afterClickText = await page.evaluate(() => {
       const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
       return (modal ? modal.innerText : document.body.innerText || '').slice(0, 500);
