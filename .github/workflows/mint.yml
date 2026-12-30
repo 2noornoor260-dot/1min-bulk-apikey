@@ -16,11 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { job: 1, mail: static, email: 'qa7f29x1b+a1@gmail.com' }
-          - { job: 2, mail: static, email: 'qa7f29x2c@gmail.com' }
-          - { job: 3, mail: static, email: 'qa7f29x3d+o1@outlook.com' }
-          - { job: 4, mail: static, email: 'qa7f29x4e@zohomail.com' }
-          - { job: 5, mail: static, email: 'qa7f29x5f@yandex.com' }
+          - { job: 1, mail: static, email: 'qa7f29x6g+a2@gmail.com' }
     steps:
       - uses: actions/checkout@v4
 

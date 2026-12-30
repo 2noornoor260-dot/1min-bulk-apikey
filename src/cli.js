@@ -183,6 +183,7 @@ async function signUp(exit, index) {
   if (BROWSER) {
     const { browserSignup } = require('./browser-signup');
     const r = await browserSignup({ email, userName, teamName });
+    console.log('[debug] browser signup json:', JSON.stringify(r.json || r.text).slice(0, 2500));
     if (r.status === 429) throw new Error(`signup rate-limited on this exit: ${r.text} (rotate the exit)`);
     if (r.status !== 200) throw new Error(`browser signup HTTP ${r.status}: ${r.text}`);
     teamUuid = r.json && r.json.teams && r.json.teams[0] && r.json.teams[0].team && r.json.teams[0].team.uuid;
