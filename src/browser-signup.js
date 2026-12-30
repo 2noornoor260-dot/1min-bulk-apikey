@@ -412,7 +412,9 @@ async function solveSlide(page, targetFrame = page) {
         if (pc) console.log(`[slide] attempt=${attempt} piece-from-pixels:`, JSON.stringify({ score: pc.score, centerCss: Number(pieceX.toFixed(1)), wCss: Number(pieceW.toFixed(1)) }));
       }
       let gap = null;
-      if (pieceX != null) gap = darkCss.find((c) => c.cxCss > pieceX + 15) || null;
+      const pieceRight = pieceBox ? pieceBox.x + pieceBox.width - puzzleBox.x : (pieceX != null ? pieceX + pieceW / 2 : null);
+      if (pieceRight != null) gap = darkCss.find((c) => c.cxCss > pieceRight + 15) || null;
+      if (!gap && pieceX != null) gap = darkCss.find((c) => c.cxCss > pieceX + 15) || null;
       if (!gap) gap = darkCss[0] || null;
       const gapX = gap ? gap.cxCss : null;
       if (pieceX == null || gapX == null) {
@@ -428,11 +430,13 @@ async function solveSlide(page, targetFrame = page) {
       const bgW = puzzleBox.width;
       const handleBox = key.handle && key.handle.box && key.handle.box.width >= 10 ? key.handle.box : null;
       const trackBox = key.track && key.track.box && key.track.box.width >= 30 ? key.track.box : null;
+      const pieceLeft = pieceBox ? pieceBox.x - puzzleBox.x : (pieceX - pieceW / 2);
+      const pieceTravel = bgW - pieceW - pieceLeft;
       let scale = 1;
       let scaleWhy = 'default';
-      if (handleBox && trackBox && trackBox.width > handleBox.width && bgW > pieceW && pieceW > 5) {
-        scale = (trackBox.width - handleBox.width) / (bgW - pieceW);
-        scaleWhy = 'track/bg';
+      if (handleBox && trackBox && trackBox.width > handleBox.width && pieceTravel > 20) {
+        scale = (trackBox.width - handleBox.width) / pieceTravel;
+        scaleWhy = 'track/pieceTravel';
       }
       if (!isFinite(scale) || scale <= 0.2 || scale > 3) { scale = 1; scaleWhy = 'fallback'; }
       const dragPx = delta * scale;
@@ -447,7 +451,12 @@ async function solveSlide(page, targetFrame = page) {
           if (await isSlideSolved(targetFrame)) { solved = true; break; }
           await sleep(250);
         }
+        const statusText = solved ? '' : await targetFrame.evaluate(() => {
+          const el = document.querySelector('.tencent-captcha-dy__body-wrap');
+          return el ? (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+        }).catch(() => '');
         console.log(`[slide] attempt=${attempt} pieceX=${pieceX.toFixed(1)} gapX=${gapX.toFixed(1)} delta=${delta.toFixed(1)} scale=${scale.toFixed(3)} drag=${dragPx.toFixed(1)} result=${solved ? 'solved' : 'failed'}`);
+        if (statusText) console.log(`[slide] attempt=${attempt} statusText:`, JSON.stringify(statusText));
         if (solved) return true;
       }
       if (attempt < MAX_ATTEMPTS) {
