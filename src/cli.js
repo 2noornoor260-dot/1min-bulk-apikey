@@ -24,6 +24,7 @@ const BROWSER = has('--browser');
 const GAP = parseInt(arg('--gap', BROWSER ? '8000' : '15000'), 10);
 const MT_TOKEN = process.env.ONEMIN_MAILTRAP_TOKEN || arg('--mailtrap-token', '');
 const MT_FOLDER = arg('--mt-folder', '1min-bulk');
+const MAIL_PROVIDER = process.env.MAIL_PROVIDER || arg('--mail-provider', 'mailtrap');
 
 function randName() {
   const a = 'kravitz,vela,nyx,orin,sable,thorne,quill,brisk'.split(',');
@@ -116,8 +117,53 @@ async function pollMail(exit, box, { timeoutMs = 150000, filter }) {
   return { code: null, seen };
 }
 
+async function guerrillaCall(params) {
+  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
+  const r = await exitJson(null, `https://api.guerrillamail.com/ajax.php?${qs}`);
+  if (r.status >= 400) throw new Error(`guerrilla HTTP ${r.status}: ${r.text.slice(0, 120)}`);
+  return r.json || {};
+}
+
+async function mailboxGuerrilla() {
+  const init = await guerrillaCall({ f: 'get_email_address', lang: 'en' });
+  const sid = init.sid_token;
+  if (!sid) throw new Error(`guerrilla init failed: ${JSON.stringify(init).slice(0, 140)}`);
+  const user = 'u' + Date.now().toString(36) + Math.floor(Math.random() * 10000);
+  const set = await guerrillaCall({ f: 'set_email_user', email_user: user, lang: 'en', sid_token: sid });
+  const email = set.email_addr || `${user}@guerrillamailblock.com`;
+  console.log(`[mail] guerrilla address: ${email}`);
+  return { email, address: email, sid, inboxId: email, id: email, provider: 'guerrilla' };
+}
+
+async function pollMailGuerrilla(box, { timeoutMs = 150000, filter }) {
+  const t0 = Date.now();
+  const seen = [];
+  while (Date.now() - t0 < timeoutMs) {
+    try {
+      const r = await guerrillaCall({ f: 'check_email', seq: 0, sid_token: box.sid });
+      const list = Array.isArray(r.list) ? r.list : [];
+      for (const m of list) {
+        if (!m || !m.mail_id || String(m.mail_id) === '0') continue;
+        let body = '';
+        try {
+          const full = await guerrillaCall({ f: 'fetch_email', email_id: m.mail_id, sid_token: box.sid });
+          body = `${m.mail_subject || ''} ${full.mail_body || ''} ${full.mail_text || ''} ${full.mail_excerpt || ''}`;
+        } catch (e) {
+          body = `${m.mail_subject || ''} ${m.mail_excerpt || ''}`;
+        }
+        if (filter && !filter(body)) continue;
+        const code = codeFrom(body);
+        if (code) return { code, seen };
+        seen.push(body.slice(0, 60));
+      }
+    } catch (e) {}
+    await new Promise((res) => setTimeout(res, 4000));
+  }
+  return { code: null, seen };
+}
+
 async function signUp(exit, index) {
-  const box = await mailbox(exit);
+  const box = MAIL_PROVIDER === 'guerrilla' ? await mailboxGuerrilla() : await mailbox(exit);
   const email = box.email;
   const userName = randName();
   const teamName = randName();
@@ -145,7 +191,9 @@ async function signUp(exit, index) {
   }
   if (!teamUuid) throw new Error('signup returned no team uuid');
 
-  const pw = await pollMail(exit, box, { filter: (b) => /password to log in|initial access/i.test(b) });
+  const pw = MAIL_PROVIDER === 'guerrilla'
+    ? await pollMailGuerrilla(box, { filter: (b) => /password to log in|initial access/i.test(b) })
+    : await pollMail(exit, box, { filter: (b) => /password to log in|initial access/i.test(b) });
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
   const li = await exitJson(exit, `${API}/auth/login`, { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
   const token2 = li.json && li.json.user && li.json.user.token;
@@ -184,7 +232,7 @@ function loadAccounts() { try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE,
 function saveAccounts(l) { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(l, null, 2) + '\n'); }
 
 async function main() {
-  console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (referral link, auto slide-captcha)' : 'HTTP'}`);
+  console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (referral link, auto slide-captcha)' : 'HTTP'}, mail provider: ${MAIL_PROVIDER}`);
   const accounts = loadAccounts();
   let made = 0;
   for (let i = 0; i < COUNT; i++) {

@@ -15,7 +15,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [1, 2, 3, 4, 5]
+        include:
+          - { job: 1, mail: guerrilla }
+          - { job: 2, mail: guerrilla }
+          - { job: 3, mail: guerrilla }
+          - { job: 4, mail: guerrilla }
+          - { job: 5, mail: mailtrap }
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +38,7 @@ jobs:
       - name: Mint accounts (headless Chrome, via referral link)
         env:
           ONEMIN_MAILTRAP_TOKEN: ${{ secrets.MAILTRAP_TOKEN }}
+          MAIL_PROVIDER: ${{ matrix.mail }}
           CHROME_PATH: /usr/bin/google-chrome
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
