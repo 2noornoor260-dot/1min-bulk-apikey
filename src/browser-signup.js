@@ -131,7 +131,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
   const puppeteer = loadPuppeteer();
   const browser = await puppeteer.launch({
     executablePath: findChrome(),
-    headless: 'new',
+    headless: false,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
       '--no-sandbox',
@@ -145,16 +145,22 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       '--no-first-run',
     ],
   });
+  let page;
   try {
-    const page = await browser.newPage();
+    page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 900 });
+    console.log('[step] navigating');
     await page.goto(SIGNUP_URL, { waitUntil: 'networkidle2', timeout: timeoutMs });
 
+    console.log('[step] clicking signup');
     await page.evaluate(() => {
       const b = [...document.querySelectorAll('button,a')].find((e) => /sign ?up/i.test(e.textContent || ''));
       if (b) b.click();
     });
+    console.log('[step] waiting inputs');
     await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 20000 });
+
+    console.log('[step] filling form');
 
     await page.evaluate((email, userName, teamName, ref) => {
       const set = (el, v) => {
@@ -173,16 +179,20 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       if (emailInput) set(emailInput, email);
     }, email, userName, teamName, REFERRER_ID);
 
+    console.log('[step] clicking I am human');
     await page.evaluate(() => {
       const el = [...document.querySelectorAll('label,div,span,input')]
         .find((e) => /i am human/i.test(e.textContent || '') || (e.type === 'checkbox' && e.offsetParent));
       if (el) (el.tagName === 'INPUT' ? el : el.querySelector('input') || el).click();
     });
 
+    console.log('[step] waiting slide puzzle');
     await page.waitForFunction(() => /Slide to complete the puzzle/i.test(document.body.innerText), { timeout: 20000 });
+    console.log('[step] solving slide');
     const solved = await solveSlide(page);
     if (!solved) throw new Error('slide captcha not solved after 4 attempts');
 
+    console.log('[step] submitting');
     const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
     await page.evaluate(() => {
       const b = [...document.querySelectorAll('button')].find((e) => /sign ?up/i.test(e.textContent || '') && !e.disabled);
@@ -194,6 +204,18 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     let json = null;
     try { json = JSON.parse(text); } catch {}
     return { status, json, text: text.slice(0, 300) };
+  } catch (err) {
+    if (page) {
+      try {
+        await page.screenshot({ path: 'debug-fail.png', fullPage: true });
+        console.log('[debug] url:', page.url());
+        const bodyText = await page.evaluate(() => (document.body ? document.body.innerText : ''));
+        console.log('[debug] body:', bodyText.slice(0, 500));
+      } catch (debugErr) {
+        console.log('[debug] failed to capture:', debugErr.message);
+      }
+    }
+    throw err;
   } finally {
     await browser.close();
   }

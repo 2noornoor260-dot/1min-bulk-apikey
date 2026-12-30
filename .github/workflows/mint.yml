@@ -34,7 +34,11 @@ jobs:
         env:
           ONEMIN_MAILTRAP_TOKEN: ${{ secrets.MAILTRAP_TOKEN }}
           CHROME_PATH: /usr/bin/google-chrome
-        run: node src/cli.js --count ${{ inputs.count }} --browser --gap 8000
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          fi
+          xvfb-run -a node src/cli.js --count ${{ inputs.count }} --browser --gap 8000
 
       - uses: actions/upload-artifact@v4
         with:
@@ -42,6 +46,7 @@ jobs:
           path: |
             keys.txt
             accounts.json
+            debug-fail.png
           if-no-files-found: ignore
 
   merge:
