@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 const fs = require('fs');
+const crypto = require('crypto');
 
 const SIGNUP_URL = 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
 const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
@@ -26,98 +27,447 @@ function findChrome() {
   throw Object.assign(new Error('no Chrome found — set CHROME_PATH'), { code: 'no-chrome' });
 }
 
-function analysePuzzle() {
-  const img = [...document.querySelectorAll('img')]
-    .map((i) => ({ i, r: i.getBoundingClientRect() }))
-    .filter((o) => o.r.width > 150 && o.r.height > 80)
-    .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0];
-  if (!img) return { ok: false, why: 'no puzzle image' };
-  const c = document.createElement('canvas');
-  c.width = img.i.naturalWidth || img.r.width;
-  c.height = img.i.naturalHeight || img.r.height;
-  const ctx = c.getContext('2d');
-  try { ctx.drawImage(img.i, 0, 0, c.width, c.height); } catch (e) { return { ok: false, why: 'tainted canvas' }; }
-  let data;
-  try { data = ctx.getImageData(0, 0, c.width, c.height).data; } catch (e) { return { ok: false, why: 'tainted canvas' }; }
-  const W = c.width, H = c.height;
-  const colMean = new Float64Array(W);
-  for (let x = 0; x < W; x++) {
-    let s = 0;
-    for (let y = 0; y < H; y++) {
-      const p = (y * W + x) * 4;
-      s += 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
-    }
-    colMean[x] = s / H;
-  }
-  const win = Math.max(20, Math.floor(W / 8));
-  const base = new Float64Array(W);
-  for (let x = 0; x < W; x++) {
-    let s = 0, n = 0;
-    for (let k = -win; k <= win; k++) { const j = x + k; if (j >= 0 && j < W) { s += colMean[j]; n++; } }
-    base[x] = s / n;
-  }
-  let darkX = 0, darkN = 0, lightX = 0, lightN = 0;
-  for (let x = 0; x < W; x++) {
-    const d = colMean[x] - base[x];
-    if (d < -18) { darkX += x; darkN++; }
-    if (d > 18) { lightX += x; lightN++; }
-  }
-  if (!darkN || !lightN) return { ok: false, why: 'no blobs' };
-  const xp = darkX / darkN, xg = lightX / lightN;
-  const delta = xg - xp;
-  if (Math.abs(delta) < 5 || Math.abs(delta) > W * 0.9) return { ok: false, why: 'bad delta ' + delta };
-  return { ok: true, delta, xp, xg, W };
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
-async function dragSlider(page, targetFrame, delta) {
-  const handle = await targetFrame.evaluateHandle(() => {
-    const els = [...document.querySelectorAll('div,button,span')]
-      .filter((e) => {
-        const r = e.getBoundingClientRect();
-        if (r.width < 30 || r.width > 90 || r.height < 30 || r.height > 70) return false;
-        const bg = getComputedStyle(e).backgroundColor;
-        return /»|>>|→/.test(e.textContent || '') || /0, 102, 255|37, 99, 235|59, 130, 246/.test(bg);
+function bufHash(buf) {
+  return crypto.createHash('sha1').update(buf).digest('hex');
+}
+
+async function collectSlideDom(targetFrame, attempt) {
+  const dom = await targetFrame.evaluate(() => {
+    const rectOf = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
+    const clean = (s, n = 700) => String(s || '').replace(/data:image\/[^"'\s)]+/g, 'data:image/...[omitted]').slice(0, n);
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0;
+    };
+    let root = document.querySelector('.tencent-captcha-dy__slider-type-wrap');
+    if (!root || !visible(root)) {
+      const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let tn = null;
+      let n;
+      while ((n = tw.nextNode())) {
+        if (/slide to complete the puzzle/i.test(n.textContent || '')) { tn = n; break; }
+      }
+      let el = tn && tn.parentElement;
+      let best = root;
+      while (el && el !== document.body) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 240 && r.width <= 620 && r.height >= 180 && r.height <= 650) best = el;
+        el = el.parentElement;
+      }
+      root = best || document.querySelector('.tencent-captcha-dy__content') || document.body;
+    }
+
+    const describe = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return {
+        tag: el.tagName,
+        id: el.id || '',
+        cls: typeof el.className === 'string' ? el.className.slice(0, 160) : '',
+        box: rectOf(r),
+        visible: visible(el),
+        text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        bg: st.backgroundImage && st.backgroundImage !== 'none' ? clean(st.backgroundImage, 300) : '',
+        bgSize: st.backgroundSize,
+        bgPos: st.backgroundPosition,
+        src: el.tagName === 'IMG' ? clean(el.src || '', 300) : '',
+        outerHTML: clean(el.outerHTML || '', 1200),
+      };
+    };
+
+    const elements = [];
+    for (const el of [...root.querySelectorAll('*')]) {
+      if (!visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      const cls = typeof el.className === 'string' ? el.className : '';
+      const id = el.id || '';
+      const st = getComputedStyle(el);
+      const bg = st.backgroundImage || '';
+      const txt = (el.textContent || '').trim();
+      const isTencent = /tencent-captcha/i.test(cls + ' ' + id);
+      const isVisual = ['IMG', 'CANVAS', 'SVG'].includes(el.tagName) || (bg && bg !== 'none');
+      const isHandleLike = /»|>>|→/.test(txt) && r.width <= 120;
+      if (!isTencent && !isVisual && !isHandleLike) continue;
+      if (elements.length >= 70) break;
+      elements.push({
+        tag: el.tagName,
+        id: id.slice(0, 100),
+        cls: cls.slice(0, 160),
+        box: rectOf(r),
+        text: txt.replace(/\s+/g, ' ').slice(0, 40),
+        bg: bg && bg !== 'none' ? clean(bg, 300) : '',
+        bgSize: st.backgroundSize,
+        bgPos: st.backgroundPosition,
+        src: el.tagName === 'IMG' ? clean(el.src || '', 300) : '',
+        outerHTML: clean(el.outerHTML, 650),
       });
-    return els[0] || null;
+    }
+
+    let bgEl = document.querySelector('.tencent-captcha-dy__verify-bg-img');
+    if (!bgEl || !visible(bgEl)) {
+      const cands = [...root.querySelectorAll('*')].filter((el) => {
+        if (!visible(el)) return false;
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        const hasBg = st.backgroundImage && st.backgroundImage !== 'none';
+        return r.width >= 150 && r.width <= 500 && r.height >= 80 && r.height <= 320 && (el.tagName === 'IMG' || el.tagName === 'CANVAS' || hasBg);
+      }).sort((a, b) => {
+        const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+        return rb.width * rb.height - ra.width * ra.height;
+      });
+      bgEl = cands[0] || bgEl;
+    }
+    let pieceEl = document.querySelector('.tencent-captcha-dy__fg-item');
+    if (!pieceEl || !visible(pieceEl)) {
+      const cands = [...root.querySelectorAll('*')].filter((el) => {
+        if (!visible(el)) return false;
+        const r = el.getBoundingClientRect();
+        const cls = typeof el.className === 'string' ? el.className : '';
+        return /fg-item|piece|puzzle/i.test(cls + ' ' + (el.id || '')) && r.width >= 20 && r.width <= 100 && r.height >= 20 && r.height <= 100;
+      }).sort((a, b) => a.getBoundingClientRect().width * a.getBoundingClientRect().height - b.getBoundingClientRect().width * b.getBoundingClientRect().height);
+      pieceEl = cands[0] || pieceEl;
+    }
+    let handleEl = document.querySelector('.tencent-captcha-dy__slider-block');
+    if (!handleEl || !visible(handleEl)) {
+      const cands = [...root.querySelectorAll('*')].filter((el) => {
+        if (!visible(el)) return false;
+        const r = el.getBoundingClientRect();
+        const cls = typeof el.className === 'string' ? el.className : '';
+        return /slider-block|slider-btn|handle/i.test(cls + ' ' + (el.id || '')) && r.width >= 20 && r.width <= 120 && r.height >= 20 && r.height <= 120;
+      });
+      handleEl = cands[0] || handleEl;
+    }
+    let refreshEl = document.querySelector('.tencent-captcha-dy__footer-icon--refresh');
+    if (!refreshEl || !visible(refreshEl)) {
+      const cands = [...root.querySelectorAll('*')].filter((el) => {
+        if (!visible(el)) return false;
+        const r = el.getBoundingClientRect();
+        const cls = typeof el.className === 'string' ? el.className : '';
+        const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + cls + ' ' + (el.textContent || '')).trim();
+        return r.width >= 6 && r.width <= 100 && r.height >= 6 && r.height <= 100 && /refresh|reload|reset|↻|⟳|↺/i.test(label);
+      });
+      refreshEl = cands[0] || refreshEl;
+    }
+    let trackEl = null;
+    if (handleEl) {
+      const hw = handleEl.getBoundingClientRect().width;
+      let pnode = handleEl.parentElement;
+      while (pnode && pnode !== document.body) {
+        const r = pnode.getBoundingClientRect();
+        if (r.width >= hw * 1.5 && r.width <= 500 && r.height <= 130) { trackEl = pnode; break; }
+        pnode = pnode.parentElement;
+      }
+    }
+    return {
+      rootBox: rectOf(root.getBoundingClientRect()),
+      rootClass: typeof root.className === 'string' ? root.className.slice(0, 160) : '',
+      rootOuterHTML: clean(root.outerHTML || '', 1800),
+      elements,
+      key: {
+        bg: describe(bgEl),
+        piece: describe(pieceEl),
+        handle: describe(handleEl),
+        track: describe(trackEl),
+        refresh: describe(refreshEl),
+      },
+    };
   });
-  const el = handle.asElement();
-  if (!el) throw new Error('slider handle not found');
-  const box = await el.boundingBox();
+  console.log(`[slide] attempt=${attempt} dom-root:`, JSON.stringify({ box: dom.rootBox, cls: dom.rootClass, html: dom.rootOuterHTML }));
+  for (const el of dom.elements) console.log(`[slide] attempt=${attempt} dom-el:`, JSON.stringify(el));
+  console.log(`[slide] attempt=${attempt} dom-key:`, JSON.stringify(dom.key));
+  return dom;
+}
+
+async function analyseSlidePixels(page, targetFrame, puzzleBox) {
+  const clip = {
+    x: Math.max(0, Math.floor(puzzleBox.x)),
+    y: Math.max(0, Math.floor(puzzleBox.y)),
+    width: Math.max(1, Math.round(puzzleBox.width)),
+    height: Math.max(1, Math.round(puzzleBox.height)),
+  };
+  const buf = await page.screenshot({ clip });
+  const b64 = buf.toString('base64');
+  const res = await targetFrame.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + b64;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, c.width, c.height).data;
+    const W = c.width;
+    const H = c.height;
+    const gray = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+      const p = i * 4;
+      gray[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    }
+    const IW = W + 1;
+    const S = new Float64Array((W + 1) * (H + 1));
+    for (let y = 0; y < H; y++) {
+      let run = 0;
+      for (let x = 0; x < W; x++) {
+        run += gray[y * W + x];
+        S[(y + 1) * IW + (x + 1)] = S[y * IW + (x + 1)] + run;
+      }
+    }
+    const rectSum = (x, y, w, h) => S[(y + h) * IW + (x + w)] - S[y * IW + (x + w)] - S[(y + h) * IW + x] + S[y * IW + x];
+    const collect = (dark) => {
+      const cands = [];
+      const margin = 8;
+      for (let h = 24; h <= 56; h += 4) {
+        if (h + margin * 2 + 4 > H) continue;
+        for (let w = 24; w <= 56; w += 4) {
+          if (w + margin * 2 + 4 > W) continue;
+          for (let y = 4; y < H - h - 4; y += 3) {
+            for (let x = 4; x < W - w - 4; x += 3) {
+              const ex = x - margin, ey = y - margin, ew = w + 2 * margin, eh = h + 2 * margin;
+              if (ex < 0 || ey < 0 || ex + ew > W || ey + eh > H) continue;
+              const si = rectSum(x, y, w, h);
+              const so = rectSum(ex, ey, ew, eh);
+              const inside = si / (w * h);
+              const ring = (so - si) / (ew * eh - w * h);
+              const score = dark ? ring - inside : inside - ring;
+              if (score < 10) continue;
+              cands.push({ score: Math.round(score * 10) / 10, x, y, w, h, cx: x + w / 2, cy: y + h / 2 });
+            }
+          }
+        }
+      }
+      cands.sort((a, b) => b.score - a.score);
+      const picked = [];
+      for (const cand of cands) {
+        if (picked.some((q) => Math.abs(q.cx - cand.cx) < 22 && Math.abs(q.cy - cand.cy) < 22)) continue;
+        picked.push(cand);
+        if (picked.length >= 8) break;
+      }
+      return picked;
+    };
+    return { W, H, dark: collect(true), bright: collect(false) };
+  }, b64);
+  return { ...res, buf, hash: bufHash(buf), clip, scaleX: puzzleBox.width / res.W, scaleY: puzzleBox.height / res.H };
+}
+
+async function dragSlider(page, targetFrame, dragPx, handleBox) {
+  let box = handleBox;
+  if (!box) {
+    const handle = await targetFrame.evaluateHandle(() => {
+      const direct = document.querySelector('.tencent-captcha-dy__slider-block');
+      if (direct) return direct;
+      const els = [...document.querySelectorAll('div,button,span')]
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          if (r.width < 30 || r.width > 100 || r.height < 25 || r.height > 90) return false;
+          const bg = getComputedStyle(e).backgroundColor;
+          return /»|>>|→/.test(e.textContent || '') || /0, 102, 255|37, 99, 235|59, 130, 246/.test(bg);
+        });
+      return els[0] || null;
+    });
+    const el = handle.asElement();
+    if (!el) throw new Error('slider handle not found');
+    box = await el.boundingBox();
+  }
   if (!box) throw new Error('slider handle has no box');
   const y = box.y + box.height / 2;
-  await page.mouse.move(box.x + box.width / 2, y);
+  const startX = box.x + box.width / 2;
+  await page.mouse.move(startX, y);
   await page.mouse.down();
-  const steps = 28;
+  const steps = Math.max(26, Math.min(48, Math.round(Math.abs(dragPx) / 6) + 14));
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const ease = 1 - Math.pow(1 - t, 3);
-    const jitter = (Math.random() - 0.5) * 2;
-    await page.mouse.move(box.x + box.width / 2 + delta * ease + jitter, y + (Math.random() - 0.5) * 1.5);
-    await new Promise((r) => setTimeout(r, 8 + Math.random() * 14));
+    const jitter = (Math.random() - 0.5) * 1.5;
+    await page.mouse.move(startX + dragPx * ease + jitter, y + (Math.random() - 0.5) * 1.2);
+    await sleep(8 + Math.random() * 10);
   }
+  await sleep(120);
   await page.mouse.up();
 }
 
-async function solveSlide(page, targetFrame = page) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const a = await targetFrame.evaluate(analysePuzzle);
-    if (a.ok) {
-      await dragSlider(page, targetFrame, a.delta);
-      const gone = await targetFrame.waitForFunction(
-        () => !/Slide to complete the puzzle/i.test(document.body.innerText),
-        { timeout: 6000 }
-      ).then(() => true).catch(() => false);
-      if (gone) return true;
+async function isSlideSolved(targetFrame) {
+  return targetFrame.evaluate(() => {
+    const isVisible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return false;
+      const s = getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+    };
+    if (isVisible(document.querySelector('.tencent-captcha-dy__verify-bg-img'))) return false;
+    if (isVisible(document.querySelector('.tencent-captcha-dy__fg-item'))) return false;
+    const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = tw.nextNode())) {
+      if (/slide to complete the puzzle/i.test(n.textContent || '')) {
+        const el = n.parentElement;
+        if (isVisible(el)) return false;
+      }
     }
-    await targetFrame.evaluate(() => {
-      const r = [...document.querySelectorAll('button,[role=button],svg,span,div')].find((e) =>
-        /refresh|reload|↻|rotate/i.test(((e.getAttribute && (e.getAttribute('aria-label') || '')) + ' ' + (e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className)) || '')
-      );
-      const btn = r && (r.closest('button,[role=button]') || r);
-      if (btn) btn.click();
-    });
-    await new Promise((r) => setTimeout(r, 900));
+    return true;
+  }).catch(() => false);
+}
+
+async function refreshSlide(targetFrame) {
+  return targetFrame.evaluate(() => {
+    const rectOf = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height });
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) return false;
+      const s = getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+    };
+    const sels = [
+      '.tencent-captcha-dy__footer-icon--refresh',
+      '[class*="footer-icon--refresh" i]',
+      '[class*="refresh" i]',
+      '[class*="reload" i]',
+      '[aria-label*="refresh" i]',
+      '[title*="refresh" i]',
+    ];
+    let el = null;
+    for (const sel of sels) {
+      const c = [...document.querySelectorAll(sel)].find((e) => {
+        const r = e.getBoundingClientRect();
+        return visible(e) && r.width <= 110 && r.height <= 110;
+      });
+      if (c) { el = c; break; }
+    }
+    if (!el) {
+      el = [...document.querySelectorAll('svg,span,div,button')].find((e) => {
+        const r = e.getBoundingClientRect();
+        return visible(e) && r.width <= 110 && r.height <= 110 && /↻|⟳|↺/.test(e.textContent || '');
+      }) || null;
+    }
+    if (!el) return { found: false };
+    const r = el.getBoundingClientRect();
+    const info = {
+      found: true,
+      box: rectOf(r),
+      tag: el.tagName,
+      cls: typeof el.className === 'string' ? el.className.slice(0, 160) : '',
+      aria: el.getAttribute('aria-label') || '',
+      outerHTML: (el.outerHTML || '').replace(/data:image\/[^"'\s)]+/g, 'data:image/...[omitted]').slice(0, 500),
+    };
+    el.click();
+    return info;
+  });
+}
+
+async function solveSlide(page, targetFrame = page) {
+  const MAX_ATTEMPTS = 5;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      const dom = await collectSlideDom(targetFrame, attempt);
+      const key = dom.key || {};
+      const puzzleBox = key.bg && key.bg.box && key.bg.box.width >= 100 && key.bg.box.height >= 60
+        ? key.bg.box
+        : (dom.rootBox && dom.rootBox.width >= 200 && dom.rootBox.height >= 150 ? dom.rootBox : null);
+      if (!puzzleBox) {
+        console.log(`[slide] attempt=${attempt} pieceX=null gapX=null delta=null scale=null result=analysis-failed(no-bg-box)`);
+        if (attempt < MAX_ATTEMPTS) {
+          const ref = await refreshSlide(targetFrame);
+          console.log(`[slide] attempt=${attempt} refresh:`, JSON.stringify(ref));
+          await sleep(1500);
+        }
+        continue;
+      }
+      const px = await analyseSlidePixels(page, targetFrame, puzzleBox);
+      const darkCss = px.dark.map((c) => ({ ...c, cxCss: c.cx * px.scaleX, cyCss: c.cy * px.scaleY, wCss: c.w * px.scaleX, hCss: c.h * px.scaleY }));
+      const brightCss = px.bright.map((c) => ({ ...c, cxCss: c.cx * px.scaleX, cyCss: c.cy * px.scaleY, wCss: c.w * px.scaleX, hCss: c.h * px.scaleY }));
+      const short = (arr) => arr.slice(0, 5).map((c) => ({ score: c.score, cx: Number(c.cxCss.toFixed(1)), cy: Number(c.cyCss.toFixed(1)), w: Number(c.wCss.toFixed(1)), h: Number(c.hCss.toFixed(1)) }));
+      console.log(`[slide] attempt=${attempt} pixels:`, JSON.stringify({ shot: { W: px.W, H: px.H, scaleX: Number(px.scaleX.toFixed(3)) }, darkTop: short(darkCss), brightTop: short(brightCss) }));
+
+      let pieceBox = key.piece && key.piece.box && key.piece.box.width >= 10 && key.piece.box.height >= 10 ? key.piece.box : null;
+      let pieceX;
+      let pieceW;
+      let pieceFrom = 'dom';
+      if (pieceBox) {
+        pieceX = pieceBox.x + pieceBox.width / 2 - puzzleBox.x;
+        pieceW = pieceBox.width;
+      } else {
+        const leftBright = brightCss.filter((c) => c.cxCss < px.W * px.scaleX * 0.45).sort((a, b) => b.score - a.score);
+        const pc = leftBright[0] || brightCss[0] || null;
+        pieceFrom = 'pixels';
+        pieceX = pc ? pc.cxCss : null;
+        pieceW = pc ? pc.wCss : 40;
+        if (pc) console.log(`[slide] attempt=${attempt} piece-from-pixels:`, JSON.stringify({ score: pc.score, centerCss: Number(pieceX.toFixed(1)), wCss: Number(pieceW.toFixed(1)) }));
+      }
+      let gap = null;
+      if (pieceX != null) gap = darkCss.find((c) => c.cxCss > pieceX + 15) || null;
+      if (!gap) gap = darkCss[0] || null;
+      const gapX = gap ? gap.cxCss : null;
+      if (pieceX == null || gapX == null) {
+        console.log(`[slide] attempt=${attempt} pieceX=${pieceX == null ? 'null' : pieceX.toFixed(1)} gapX=null delta=null scale=null result=analysis-failed(no-piece-or-gap)`);
+        if (attempt < MAX_ATTEMPTS) {
+          const ref = await refreshSlide(targetFrame);
+          console.log(`[slide] attempt=${attempt} refresh:`, JSON.stringify(ref));
+          await sleep(1500);
+        }
+        continue;
+      }
+      const delta = gapX - pieceX;
+      const bgW = puzzleBox.width;
+      const handleBox = key.handle && key.handle.box && key.handle.box.width >= 10 ? key.handle.box : null;
+      const trackBox = key.track && key.track.box && key.track.box.width >= 30 ? key.track.box : null;
+      let scale = 1;
+      let scaleWhy = 'default';
+      if (handleBox && trackBox && trackBox.width > handleBox.width && bgW > pieceW && pieceW > 5) {
+        scale = (trackBox.width - handleBox.width) / (bgW - pieceW);
+        scaleWhy = 'track/bg';
+      }
+      if (!isFinite(scale) || scale <= 0.2 || scale > 3) { scale = 1; scaleWhy = 'fallback'; }
+      const dragPx = delta * scale;
+      console.log(`[slide] attempt=${attempt} pieceX=${pieceX.toFixed(1)} gapX=${gapX.toFixed(1)} delta=${delta.toFixed(1)} scale=${scale.toFixed(3)} drag=${dragPx.toFixed(1)} pieceFrom=${pieceFrom} scaleWhy=${scaleWhy} result=pending`);
+      if (Math.abs(dragPx) < 1) {
+        console.log(`[slide] attempt=${attempt} pieceX=${pieceX.toFixed(1)} gapX=${gapX.toFixed(1)} delta=${delta.toFixed(1)} scale=${scale.toFixed(3)} result=bad-delta`);
+      } else {
+        await dragSlider(page, targetFrame, dragPx, handleBox);
+        let solved = false;
+        const waitStart = Date.now();
+        while (Date.now() - waitStart < 4000) {
+          if (await isSlideSolved(targetFrame)) { solved = true; break; }
+          await sleep(250);
+        }
+        console.log(`[slide] attempt=${attempt} pieceX=${pieceX.toFixed(1)} gapX=${gapX.toFixed(1)} delta=${delta.toFixed(1)} scale=${scale.toFixed(3)} drag=${dragPx.toFixed(1)} result=${solved ? 'solved' : 'failed'}`);
+        if (solved) return true;
+      }
+      if (attempt < MAX_ATTEMPTS) {
+        const ref = await refreshSlide(targetFrame);
+        console.log(`[slide] attempt=${attempt} refresh:`, JSON.stringify(ref));
+        if (ref.found) {
+          await sleep(1500);
+          let changed = false;
+          const t0 = Date.now();
+          while (Date.now() - t0 < 4500) {
+            const b2 = await page.screenshot({ clip: px.clip });
+            if (bufHash(b2) !== px.hash) { changed = true; break; }
+            await sleep(300);
+          }
+          console.log(`[slide] attempt=${attempt} refresh imageChanged=${changed}`);
+        }
+      }
+    } catch (err) {
+      console.log(`[slide] attempt=${attempt} pieceX=null gapX=null delta=null scale=null result=error:${err.message}`);
+      if (attempt < MAX_ATTEMPTS) {
+        try {
+          await refreshSlide(targetFrame);
+          await sleep(1500);
+        } catch {}
+      }
+    }
   }
+  console.log(`[slide] all ${MAX_ATTEMPTS} attempts failed`);
   return false;
 }
 
@@ -550,7 +900,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] captcha frame:', captchaFrame.url());
     console.log('[step] solving slide');
     const solved = await solveSlide(page, captchaFrame);
-    if (!solved) throw new Error('slide captcha not solved after 4 attempts');
+    if (!solved) throw new Error('slide captcha not solved after 5 attempts');
 
     console.log('[step] submitting');
     const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
