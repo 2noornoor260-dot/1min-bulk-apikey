@@ -1291,7 +1291,7 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
 module.exports = { browserSignup, SIGNUP_URL, REFERRER_ID };
 
 if (require.main === module) {
-  const email = process.argv[2] || `test-${Date.now()}@inbound-mailtrap.io`;
+  const email = process.argv[2] || '';
   browserSignup({ email, userName: 'TestUser', teamName: 'TestTeam' })
     .then((r) => { console.log(JSON.stringify(r, null, 2)); process.exit(r.status === 200 ? 0 : 1); })
     .catch((e) => { console.error('[fatal]', e.message); process.exit(1); });
