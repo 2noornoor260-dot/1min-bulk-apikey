@@ -1045,6 +1045,12 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     let submitInfo = null;
     for (let round = 0; round < 2; round++) {
       await waitAndSolveCaptcha(page);
+      try {
+        await page.screenshot({ path: 'debug-after-captcha.png' });
+        console.log('[debug] screenshot saved: debug-after-captcha.png');
+      } catch (err) {
+        console.log('[debug] captcha screenshot failed:', err.message);
+      }
       await new Promise((r) => setTimeout(r, 900));
       let state = await inspectSubmitState(page);
       console.log('[debug] submit state:', JSON.stringify({ modalFound: state.modalFound, expired: state.expired, retry: state.retry, button: state.button }));
