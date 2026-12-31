@@ -1073,11 +1073,15 @@ async function clickDuckExistingDetailed(page) {
       const roots = [];
       const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
       visit(document);
-      const els = roots.flatMap((root) => [...root.querySelectorAll('button,a,[role="button"],label,div,span')]);
-      const el = els.find((node) => {
-        const r = node.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim());
-      });
+      const selectors = ['button', 'a', '[role="button"]', 'label'];
+      let el = null;
+      for (const selector of selectors) {
+        const hit = roots.flatMap((root) => [...root.querySelectorAll(selector)]).find((node) => {
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim());
+        });
+        if (hit) { el = hit; break; }
+      }
       if (!el) return null;
       const info = { tagName: el.tagName, href: el.href || '', outerHTML: (el.outerHTML || '').slice(0, 1500) };
       el.click();
