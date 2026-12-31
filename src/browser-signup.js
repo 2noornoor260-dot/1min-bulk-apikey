@@ -1210,7 +1210,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
     const successText = /Autofill enabled in this browser|uniqemailbatot@duck\.com|Sign Out/i;
     const waitForSuccess = async () => {
       try {
-        await active.waitForFunction(() => /Autofill enabled in this browser|uniqemailbatot@duck\\.com|Sign Out/i.test(document.body ? document.body.innerText : ''), { timeout: 20000 });
+        await active.waitForFunction(() => /Autofill enabled in this browser|uniqemailbatot@duck\.com|Sign Out/i.test(document.body ? document.body.innerText : ''), { timeout: 20000 });
         return true;
       } catch { return false; }
     };
