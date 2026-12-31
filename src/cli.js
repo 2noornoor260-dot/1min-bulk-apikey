@@ -89,10 +89,10 @@ async function pollMailGas(box, { timeoutMs = 180000, filter }) {
   while (Date.now() - t0 < timeoutMs) {
     try {
       const targeted = await gasMessages({ to: alias, unread_only: 'true', mark_read: 'true', limit: '1' });
-      const fallback = targeted.length ? targeted : await gasMessages({ limit: '10', unread_only: 'true' });
-      for (const m of fallback) {
+      const targetedMatches = targeted.filter((m) => !filter || filter(messageText(m)));
+      const candidates = targetedMatches.length ? targeted : await gasMessages({ limit: '10', unread_only: 'true' });
+      for (const m of candidates) {
         const body = messageText(m);
-        if (alias && !body.toLowerCase().includes(alias.toLowerCase())) continue;
         if (filter && !filter(body)) continue;
         const code = codeFrom(body);
         if (code) return { code, seen };
