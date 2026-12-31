@@ -24,6 +24,8 @@ const BROWSER = has('--browser');
 const GAP = parseInt(arg('--gap', BROWSER ? '8000' : '15000'), 10);
 const GAS_MAIL_URL = process.env.GAS_MAIL_URL || '';
 const GAS_MAIL_TOKEN = process.env.GAS_MAIL_TOKEN || '';
+const DDG_TOKEN = process.env.DDG_TOKEN || '';
+const DDG_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function randName() {
   const a = 'kravitz,vela,nyx,orin,sable,thorne,quill,brisk'.split(',');
@@ -78,27 +80,55 @@ function messageText(m) {
 }
 
 async function mailboxDuck() {
-  console.log('[mail] DuckDuckGo Email Protection: requesting a new private address');
-  return { email: '', address: '', inboxId: '', id: 'duck-' + Date.now(), provider: 'duckduckgo' };
+  if (!DDG_TOKEN) throw new Error('DDG_TOKEN is required');
+  const res = await fetch('https://quack.duckduckgo.com/api/email/addresses', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + DDG_TOKEN, 'User-Agent': DDG_USER_AGENT, Accept: 'application/json', 'Content-Length': '0' },
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  console.log('[duck] address request status=' + res.status);
+  if (!res.ok) throw new Error('Duck address HTTP ' + res.status + ': ' + text.slice(0, 200));
+  const address = json && json.address;
+  if (!address) throw new Error('Duck address response missing address');
+  const email = /@duck\.com$/i.test(address) ? address : address + '@duck.com';
+  console.log('[duck] generated address=' + email);
+  return { email, address, inboxId: '', id: 'duck-' + Date.now(), provider: 'duckduckgo' };
 }
 
-async function pollMailGas(box, { timeoutMs = 180000, filter }) {
+async function pollMailGas(box, { timeoutMs = 180000, filter, newerThan = 0 }) {
   const alias = box.email;
   const t0 = Date.now();
   const seen = [];
+  const dateOf = (m) => m.date || m.timestamp || m.internalDate || m.receivedAt || m.received_at || '';
+  const isFresh = (m) => { const d = Date.parse(dateOf(m)); return !newerThan || Number.isNaN(d) || d >= newerThan; };
+  const extract = (m) => {
+    const body = messageText(m);
+    if (filter && !filter(body)) return null;
+    if (!isFresh(m)) return null;
+    const code = codeFrom(body);
+    if (code) return { code };
+    const pass = /(?:password|passcode|initial access)[^A-Za-z0-9]{0,80}([A-Za-z0-9!@#$%^&*_-]{6,})/i.exec(body);
+    return pass ? { code: pass[1] } : null;
+  };
   while (Date.now() - t0 < timeoutMs) {
     try {
-      const targeted = await gasMessages({ to: alias, unread_only: 'true', mark_read: 'true', limit: '1' });
-      const targetedMatches = targeted.filter((m) => !filter || filter(messageText(m)));
-      const candidates = targetedMatches.length ? targeted : await gasMessages({ limit: '10', unread_only: 'true' });
-      for (const m of candidates) {
-        const body = messageText(m);
-        if (filter && !filter(body)) continue;
-        const code = codeFrom(body);
-        if (code) return { code, seen };
-        const pass = /(?:password|passcode|initial access)[^A-Za-z0-9]{0,80}([A-Za-z0-9!@#$%^&*_-]{6,})/i.exec(body);
-        if (pass) return { code: pass[1], seen };
-        seen.push(body.slice(0, 120));
+      const targeted = await gasMessages({ to: alias, unread_only: 'true', mark_read: 'false', limit: '1' });
+      let match = targeted.map(extract).find(Boolean);
+      let source = 'to';
+      if (!match) {
+        const fallback = await gasMessages({ limit: '10', unread_only: 'true', mark_read: 'false' });
+        match = fallback.map(extract).find(Boolean);
+        source = 'fallback';
+      }
+      if (match) {
+        try {
+          if (source === 'to') await gasMessages({ to: alias, unread_only: 'true', mark_read: 'true', limit: '1' });
+          else await gasMessages({ unread_only: 'true', mark_read: 'true', limit: '1' });
+        } catch {}
+        console.log('[mail] 1min.ai message matched via ' + source);
+        return { code: match.code, seen, source };
       }
     } catch (e) {
       const tag = 'err:' + e.message;
@@ -106,10 +136,11 @@ async function pollMailGas(box, { timeoutMs = 180000, filter }) {
     }
     await new Promise((r) => setTimeout(r, 4000));
   }
-  return { code: null, seen };
+  return { code: null, seen, source: null };
 }
 
 async function signUp(exit, index) {
+  const signupStartedAt = Date.now();
   const box = await mailboxDuck();
   let email = box.email;
   const userName = randName();
@@ -150,7 +181,7 @@ async function signUp(exit, index) {
   if (!teamUuid) throw new Error('signup returned no team uuid');
 
   const mailFilter = (b) => /1min/i.test(b) || /password to log in|initial access/i.test(b);
-  const pw = await pollMailGas(box, { filter: mailFilter });
+  const pw = await pollMailGas(box, { filter: mailFilter, newerThan: signupStartedAt });
   if (!pw.code) console.log('[debug] mail seen:', JSON.stringify((pw.seen || []).slice(0, 5)));
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
   console.log(`[step] logging in as ${email} with initial password (len=${pw.code.length})`);
@@ -192,7 +223,7 @@ function loadAccounts() { try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE,
 function saveAccounts(l) { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(l, null, 2) + '\n'); }
 
 async function main() {
-  console.log('[config] hasGasUrl=' + Boolean(GAS_MAIL_URL) + ' hasGasToken=' + Boolean(GAS_MAIL_TOKEN));
+  console.log('[config] hasGasUrl=' + Boolean(GAS_MAIL_URL) + ' hasGasToken=' + Boolean(GAS_MAIL_TOKEN) + ' hasDdgToken=' + Boolean(DDG_TOKEN));
   console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (DuckDuckGo alias, auto slide-captcha)' : 'HTTP'}, mail bridge: Google Apps Script`);
   const accounts = loadAccounts();
   let made = 0;
