@@ -2,6 +2,8 @@
 name: mint-keys
 
 on:
+  push:
+    branches: [Test]
   workflow_dispatch:
     inputs:
       count:
@@ -41,7 +43,7 @@ jobs:
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
-          xvfb-run -a node src/cli.js --count ${{ inputs.count }} --browser --gap 8000
+          xvfb-run -a node src/cli.js --count 1 --browser --gap 8000
 
       - uses: actions/upload-artifact@v4
         if: always()
