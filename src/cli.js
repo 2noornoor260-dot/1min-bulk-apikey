@@ -22,10 +22,8 @@ const has = (f) => process.argv.includes(f);
 const COUNT = parseInt(arg('--count', '1'), 10);
 const BROWSER = has('--browser');
 const GAP = parseInt(arg('--gap', BROWSER ? '8000' : '15000'), 10);
-const MT_TOKEN = process.env.ONEMIN_MAILTRAP_TOKEN || arg('--mailtrap-token', '');
-const MT_FOLDER = arg('--mt-folder', '1min-bulk');
-const MAIL_PROVIDER = process.env.MAIL_PROVIDER || arg('--mail-provider', 'mailtrap');
-const STATIC_EMAIL = process.env.STATIC_EMAIL || arg('--static-email', '');
+const GAS_MAIL_URL = process.env.GAS_MAIL_URL || '';
+const GAS_MAIL_TOKEN = process.env.GAS_MAIL_TOKEN || '';
 
 function randName() {
   const a = 'kravitz,vela,nyx,orin,sable,thorne,quill,brisk'.split(',');
@@ -36,31 +34,12 @@ function randName() {
 
 async function exitJson(exit, url, opts = {}) {
   const headers = { ...(opts.headers || {}) };
-  if (opts.body != null && !headers['Content-Type'] && !headers['content-type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-  const res = await fetch(url, {
-    method: opts.method || 'GET',
-    headers,
-    body: opts.body != null ? JSON.stringify(opts.body) : undefined,
-  });
+  if (opts.body != null && !headers['Content-Type'] && !headers['content-type']) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, { method: opts.method || 'GET', headers, body: opts.body != null ? JSON.stringify(opts.body) : undefined, redirect: 'follow' });
   const text = await res.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
   return { status: res.status, text, json };
-}
-
-async function mtCall(exit, method, endpoint, body) {
-  if (!MT_TOKEN) throw new Error('ONEMIN_MAILTRAP_TOKEN is required');
-  const r = await exitJson(exit, `https://mailtrap.io/api${endpoint}`, {
-    method,
-    body,
-    headers: { Authorization: `Bearer ${MT_TOKEN}`, Accept: 'application/json' },
-  });
-  if (r.status >= 400) {
-    throw new Error(`Mailtrap ${method} ${endpoint} -> HTTP ${r.status}: ${r.text.slice(0, 160)}`);
-  }
-  return r.json;
 }
 
 function allStrings(v, out = []) {
@@ -78,183 +57,54 @@ function codeFrom(text) {
   return any ? any[1] : null;
 }
 
-async function mailbox(exit) {
-  const foldersRaw = await mtCall(exit, 'GET', '/inbound/folders');
-  const folders = Array.isArray(foldersRaw) ? foldersRaw : foldersRaw?.folders || foldersRaw?.data || [];
-  let folder = folders.find((f) => f.name === MT_FOLDER);
-  if (!folder) {
-    folder = await mtCall(exit, 'POST', '/inbound/folders', { name: MT_FOLDER });
-  }
-  if (!folder || !folder.id) {
-    throw new Error(`Mailtrap folder failed: ${JSON.stringify(folder).slice(0, 140)}`);
-  }
-  const inbox = await mtCall(exit, 'POST', `/inbound/folders/${folder.id}/inboxes`, {
-    name: `box-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-  });
-  const address = inbox && (inbox.address || inbox.email);
-  if (!inbox || !address) {
-    throw new Error(`Mailtrap inbox creation failed: ${JSON.stringify(inbox).slice(0, 140)}`);
-  }
-  return { ...inbox, email: address, address, inboxId: inbox.id };
+function gasUrl(params) {
+  if (!GAS_MAIL_URL || !GAS_MAIL_TOKEN) throw new Error('GAS_MAIL_URL and GAS_MAIL_TOKEN are required');
+  const qs = new URLSearchParams({ token: GAS_MAIL_TOKEN, ...params });
+  return GAS_MAIL_URL + '?' + qs.toString();
 }
 
-async function pollMail(exit, box, { timeoutMs = 150000, filter }) {
+async function gasMessages(params = {}) {
+  const res = await fetch(gasUrl(params), { redirect: 'follow', headers: { Accept: 'application/json' } });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  if (!res.ok) throw new Error('Apps Script mail bridge HTTP ' + res.status + ': ' + text.slice(0, 180));
+  const list = Array.isArray(json) ? json : (json?.messages || json?.emails || json?.data || []);
+  return Array.isArray(list) ? list : [];
+}
+
+function messageText(m) {
+  return allStrings(m).join(' ').replace(/<[^>]+>/g, ' ');
+}
+
+async function mailboxDuck() {
+  console.log('[mail] DuckDuckGo Email Protection: requesting a new private address');
+  return { email: '', address: '', inboxId: '', id: 'duck-' + Date.now(), provider: 'duckduckgo' };
+}
+
+async function pollMailGas(box, { timeoutMs = 180000, filter }) {
+  const alias = box.email;
   const t0 = Date.now();
   const seen = [];
   while (Date.now() - t0 < timeoutMs) {
     try {
-      const raw = await mtCall(exit, 'GET', `/inbound/inboxes/${box.inboxId}/threads`);
-      const list = Array.isArray(raw) ? raw : raw?.data || raw?.threads || [];
-      for (const m of list) {
-        const body = allStrings(m).join(' ');
+      const targeted = await gasMessages({ to: alias, unread_only: 'true', mark_read: 'true', limit: '1' });
+      const fallback = targeted.length ? targeted : await gasMessages({ limit: '10', unread_only: 'true' });
+      for (const m of fallback) {
+        const body = messageText(m);
+        if (alias && !body.toLowerCase().includes(alias.toLowerCase())) continue;
         if (filter && !filter(body)) continue;
         const code = codeFrom(body);
         if (code) return { code, seen };
-        seen.push(body.slice(0, 60));
-      }
-    } catch (e) {}
-    await new Promise((r) => setTimeout(r, 4000));
-  }
-  return { code: null, seen };
-}
-
-async function tempmailLolCall(method, endpoint, body) {
-  const headers = { Accept: 'application/json', 'User-Agent': 'TempMailPythonAPI/3.0' };
-  if (body != null) headers['Content-Type'] = 'application/json';
-  const r = await exitJson(null, `https://api.tempmail.lol/v2${endpoint}`, { method, body, headers });
-  if (r.status >= 400) throw new Error(`tempmail.lol ${method} ${endpoint} HTTP ${r.status}: ${r.text.slice(0, 160)}`);
-  return r.json || {};
-}
-
-async function mailboxTempmailLol() {
-  const j = await tempmailLolCall('POST', '/inbox/create', { domain: null, prefix: null });
-  if (!j.address || !j.token) throw new Error(`tempmail.lol create failed: ${JSON.stringify(j).slice(0, 160)}`);
-  console.log(`[mail] tempmail.lol address: ${j.address}`);
-  return { email: j.address, address: j.address, inboxId: j.token, id: j.token, provider: 'tempmail_lol' };
-}
-
-async function pollMailTempmailLol(box, { timeoutMs = 150000, filter }) {
-  const t0 = Date.now();
-  const seen = [];
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const j = await tempmailLolCall('GET', `/inbox?token=${encodeURIComponent(box.inboxId)}`);
-      if (j.expired) throw new Error('tempmail.lol token expired');
-      const emails = Array.isArray(j.emails) ? j.emails : [];
-      for (const m of emails) {
-        const body = `${m.subject || ''} ${m.body || ''} ${m.html || ''}`;
-        if (filter && !filter(body)) continue;
-        const code = codeFrom(body);
-        if (code) return { code, seen };
-        seen.push(body.slice(0, 80));
-      }
-    } catch (e) {}
-    await new Promise((r) => setTimeout(r, 4000));
-  }
-  return { code: null, seen };
-}
-
-async function emailnatorCall(method, endpoint, body) {
-  const headers = {
-    Accept: 'application/json',
-    'User-Agent': 'Mozilla/5.0',
-    Referer: 'https://www.emailnator.com/',
-    Origin: 'https://www.emailnator.com',
-  };
-  if (body != null) headers['Content-Type'] = 'application/json';
-  const r = await exitJson(null, `https://www.emailnator.com${endpoint}`, { method, body, headers });
-  if (r.status >= 400) throw new Error(`emailnator ${method} ${endpoint} HTTP ${r.status}: ${r.text.slice(0, 160)}`);
-  return r.json || {};
-}
-
-async function mailboxEmailnator() {
-  let email = STATIC_EMAIL;
-  if (!email) {
-    const j = await emailnatorCall('POST', '/api/generate-email', { ids: [2] });
-    if (!j.email) throw new Error(`emailnator generate failed: ${JSON.stringify(j).slice(0, 160)}`);
-    email = j.email;
-  }
-  const base = email.replace(/\+[^@]*(?=@)/, '');
-  // Verify inbox is reachable before signing up.
-  await emailnatorCall('POST', '/api/message-list', { email: base, limit: 1 });
-  console.log(`[mail] emailnator address: ${base} (from ${email})`);
-  return { email: base, address: base, inboxId: base, id: base, since: Math.floor(Date.now() / 1000) - 30, provider: 'emailnator' };
-}
-
-async function pollMailEmailnator(box, { timeoutMs = 150000, filter }) {
-  const t0 = Date.now();
-  const seen = [];
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const list = await emailnatorCall('POST', '/api/message-list', { email: box.inboxId, limit: 20 });
-      const msgs = Array.isArray(list.messages) ? list.messages : [];
-      for (const m of msgs) {
-        if (m.timestamp && box.since && m.timestamp < box.since) continue;
-        const meta = `${m.from || ''} ${m.subject || ''}`;
-        const full = await emailnatorCall('GET', `/api/message/${encodeURIComponent(m.id)}`);
-        const content = full.content || full.body || '';
-        const body = `${meta} ${content}`;
-        if (filter && !filter(body)) continue;
-        const code = codeFrom(body.replace(/<[^>]+>/g, ' '));
-        if (code) return { code, seen };
-        seen.push(`${m.from || ''} | ${m.subject || ''}`.slice(0, 100));
+        const pass = /(?:password|passcode|initial access)[^A-Za-z0-9]{0,80}([A-Za-z0-9!@#$%^&*_-]{6,})/i.exec(body);
+        if (pass) return { code: pass[1], seen };
+        seen.push(body.slice(0, 120));
       }
     } catch (e) {
-      const tag = `err:${e.message}`;
+      const tag = 'err:' + e.message;
       if (!seen.includes(tag)) seen.push(tag);
     }
     await new Promise((r) => setTimeout(r, 4000));
-  }
-  return { code: null, seen };
-}
-
-async function mailboxStatic() {
-  if (!STATIC_EMAIL) throw new Error('MAIL_PROVIDER=static requires STATIC_EMAIL');
-  console.log(`[mail] static address: ${STATIC_EMAIL}`);
-  return { email: STATIC_EMAIL, address: STATIC_EMAIL, inboxId: STATIC_EMAIL, id: STATIC_EMAIL, provider: 'static' };
-}
-
-async function guerrillaCall(params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');
-  const r = await exitJson(null, `https://api.guerrillamail.com/ajax.php?${qs}`);
-  if (r.status >= 400) throw new Error(`guerrilla HTTP ${r.status}: ${r.text.slice(0, 120)}`);
-  return r.json || {};
-}
-
-async function mailboxGuerrilla() {
-  const init = await guerrillaCall({ f: 'get_email_address', lang: 'en' });
-  const sid = init.sid_token;
-  if (!sid) throw new Error(`guerrilla init failed: ${JSON.stringify(init).slice(0, 140)}`);
-  const user = 'u' + Date.now().toString(36) + Math.floor(Math.random() * 10000);
-  const set = await guerrillaCall({ f: 'set_email_user', email_user: user, lang: 'en', sid_token: sid });
-  const email = set.email_addr || `${user}@guerrillamailblock.com`;
-  console.log(`[mail] guerrilla address: ${email}`);
-  return { email, address: email, sid, inboxId: email, id: email, provider: 'guerrilla' };
-}
-
-async function pollMailGuerrilla(box, { timeoutMs = 150000, filter }) {
-  const t0 = Date.now();
-  const seen = [];
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const r = await guerrillaCall({ f: 'check_email', seq: 0, sid_token: box.sid });
-      const list = Array.isArray(r.list) ? r.list : [];
-      for (const m of list) {
-        if (!m || !m.mail_id || String(m.mail_id) === '0') continue;
-        let body = '';
-        try {
-          const full = await guerrillaCall({ f: 'fetch_email', email_id: m.mail_id, sid_token: box.sid });
-          body = `${m.mail_subject || ''} ${full.mail_body || ''} ${full.mail_text || ''} ${full.mail_excerpt || ''}`;
-        } catch (e) {
-          body = `${m.mail_subject || ''} ${m.mail_excerpt || ''}`;
-        }
-        if (filter && !filter(body)) continue;
-        const code = codeFrom(body);
-        if (code) return { code, seen };
-        seen.push(body.slice(0, 60));
-      }
-    } catch (e) {}
-    await new Promise((res) => setTimeout(res, 4000));
   }
   return { code: null, seen };
 }
