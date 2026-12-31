@@ -149,7 +149,15 @@ async function signUp(exit, index) {
   let teamUuid = null;
   if (BROWSER) {
     const { browserSignup } = require('./browser-signup');
-    const r = await browserSignup({ email, userName, teamName, gasMailUrl: GAS_MAIL_URL, gasMailToken: GAS_MAIL_TOKEN });
+    let r = await browserSignup({ email, userName, teamName, gasMailUrl: GAS_MAIL_URL, gasMailToken: GAS_MAIL_TOKEN });
+    if (r.status === 409 && /EMAIL_ALREADY_EXISTS/i.test(r.text || '')) {
+      console.log('[mail] generated address already exists; requesting a fresh Duck address');
+      const retryBox = await mailboxDuck();
+      box.email = retryBox.email;
+      box.address = retryBox.address;
+      email = retryBox.email;
+      r = await browserSignup({ email, userName, teamName, gasMailUrl: GAS_MAIL_URL, gasMailToken: GAS_MAIL_TOKEN });
+    }
     console.log('[debug] browser signup json:', JSON.stringify(r.json || r.text).slice(0, 2500));
     if (r.status === 429) throw new Error(`signup rate-limited on this exit: ${r.text} (rotate the exit)`);
     if (r.status !== 200) throw new Error(`browser signup HTTP ${r.status}: ${r.text}`);
