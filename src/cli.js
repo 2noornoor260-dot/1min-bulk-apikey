@@ -192,7 +192,7 @@ function loadAccounts() { try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE,
 function saveAccounts(l) { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(l, null, 2) + '\n'); }
 
 async function main() {
-  console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (referral link, auto slide-captcha)' : 'HTTP'}, mail provider: ${MAIL_PROVIDER}`);
+  console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (DuckDuckGo alias, auto slide-captcha)' : 'HTTP'}, mail bridge: Google Apps Script`);
   const accounts = loadAccounts();
   let made = 0;
   for (let i = 0; i < COUNT; i++) {
