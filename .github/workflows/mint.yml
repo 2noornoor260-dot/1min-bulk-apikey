@@ -2,6 +2,8 @@
 name: mint-keys
 
 on:
+  push:
+    branches: [Test]
   workflow_dispatch:
     inputs:
       count:
@@ -47,13 +49,13 @@ jobs:
           GAS_MAIL_URL: ${{ secrets.GAS_MAIL_URL }}
           GAS_MAIL_TOKEN: ${{ secrets.GAS_MAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
-          EXISTING_EMAIL: ${{ inputs.existing_email }}
+          EXISTING_EMAIL: nacho-copper-venus@duck.com
           CHROME_PATH: /usr/bin/chromium
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
-          xvfb-run -a node src/cli.js --count "${{ inputs.count }}" --browser --gap 8000
+          xvfb-run -a node src/cli.js --count 1 --browser --gap 8000
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -63,6 +65,8 @@ jobs:
             keys.txt
             accounts.json
             debug-fail.png
+            04-api-keys-page.png
+            05-after-create-key.png
             01-login-filled.png
             02-login-after-captcha.png
             03-after-login.png
