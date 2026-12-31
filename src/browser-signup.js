@@ -1578,7 +1578,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     const opened = await page.evaluate(() => {
       const els = [...document.querySelectorAll('button,a,[role="button"]')].filter((e) => {
         const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && /^log\\s*in$/i.test((e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim());
+        return r.width > 0 && r.height > 0 && /^log\s*in$/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim());
       });
       if (!els.length) return false;
       els[0].click();
@@ -1618,7 +1618,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
 
     const loginResponses = [];
     const onResponse = async (resp) => {
-      if (!/\\/auth\\/login(?:\\?|$)/i.test(resp.url())) return;
+      if (!/\/auth\/login(?:\\?|$)/i.test(resp.url())) return;
       let body = '';
       try { body = (await resp.text()).slice(0, 250); } catch {}
       loginResponses.push({ status: resp.status(), url: resp.url(), body });
@@ -1628,12 +1628,12 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     try {
       const button = await page.evaluate(() => {
         const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
-        const el = [...modal.querySelectorAll('button,[role="button"],a')].find((e) => /^log\\s*in$/i.test((e.innerText || e.textContent || '').replace(/\\s+/g, ' ').trim()));
+        const el = [...modal.querySelectorAll('button,[role="button"],a')].find((e) => /^log\s*in$/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim()));
         if (!el) return false;
         el.click(); return true;
       });
       if (!button) throw new Error('modal Log In button not found');
-      const resp = await page.waitForResponse((r) => /\\/auth\\/login(?:\\?|$)/i.test(r.url()), { timeout: 30000 });
+      const resp = await page.waitForResponse((r) => /\/auth\/login(?:\\?|$)/i.test(r.url()), { timeout: 30000 });
       let text = '';
       try { text = await resp.text(); } catch {}
       let json = null; try { json = JSON.parse(text); } catch {}
