@@ -1679,8 +1679,109 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       if(!clicked)throw new Error('step=click-login: enabled modal Log In button not found');
       const resp=await respPromise;let text='';try{text=await resp.text();}catch{}let json=null;try{json=JSON.parse(text);}catch{}const status=resp.status();console.log('[login] response status='+status+(status>=300?' body='+text.slice(0,250):''));await shot('03-after-login.png');if(status!==200&&status!==201)throw new Error('browser login HTTP '+status+': '+text.slice(0,250));
       const token=json&&json.user&&json.user.token;const teamId=json&&json.user&&json.user.teams&&((json.user.teams[0]&&(json.user.teams[0].teamId||(json.user.teams[0].team&&json.user.teams[0].team.uuid))));if(!token||!teamId)throw new Error('browser login response missing token/team');
-      const keyResult=await page.evaluate(async({teamId,token})=>{const resp=await fetch('https://api.1min.ai/api/teams/'+encodeURIComponent(teamId)+'/keys',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Auth-Token':'Bearer '+token},body:'{}'});return{status:resp.status,text:(await resp.text()).slice(0,500)};},{teamId,token});
-      console.log('[login] key request status='+keyResult.status);let keyJson=null;try{keyJson=JSON.parse(keyResult.text);}catch{}const keyObj=keyJson&&keyJson.apiKey;const key=typeof keyObj==='string'?keyObj:(keyObj&&(keyObj.key||keyObj.apiKey));if(!key)throw new Error('browser key HTTP '+keyResult.status+': '+keyResult.text.slice(0,250));return{key,teamId,loginStatus:status,keyStatus:keyResult.status};
+      const keyEndpoint = 'https://api.1min.ai/api/teams/' + encodeURIComponent(teamId) + '/keys';
+      const keyUrl = new URL(keyEndpoint);
+      console.log('[key] keyEndpoint=' + keyUrl.origin + keyUrl.pathname + ' method=POST transport=node-fetch');
+      const keyRequestFailed = (req) => {
+        if (/\/(api-key|apikey|keys)(?:\/|\?|$)/i.test(req.url())) {
+          const u = new URL(req.url());
+          const failure = req.failure();
+          console.log('[key] requestfailed method=' + req.method() + ' origin=' + u.origin + ' pathname=' + u.pathname + ' failureErrorText=' + (failure ? failure.errorText : 'unknown'));
+        }
+      };
+      const keyResponse = (resp) => {
+        if (/\/(api-key|apikey|keys)(?:\/|\?|$)/i.test(resp.url())) {
+          const u = new URL(resp.url());
+          console.log('[key] page response method=' + resp.request().method() + ' origin=' + u.origin + ' pathname=' + u.pathname + ' status=' + resp.status());
+        }
+      };
+      page.on('requestfailed', keyRequestFailed);
+      page.on('response', keyResponse);
+      let keyResult = null;
+      let keyFailure = '';
+      try {
+        await page.waitForFunction(() => {
+          const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
+          const text = document.body ? document.body.innerText : '';
+          return !modal && (/Workspace|AI Circle/i.test(text) || Object.keys(localStorage || {}).some((k) => /token|auth|session/i.test(k)));
+        }, { timeout: 15000 }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 2000));
+        const cookies = await page.cookies();
+        const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
+        const keyResp = await fetch(keyEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Auth-Token': 'Bearer ' + token,
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          },
+          body: '{}',
+          redirect: 'follow',
+        });
+        const keyText = await keyResp.text();
+        keyResult = { status: keyResp.status, text: keyText.slice(0, 500) };
+        console.log('[key] keyHttpStatus=' + keyResp.status + (keyResp.status >= 300 ? ' failureErrorText=' + keyText.slice(0, 200) : ''));
+      } catch (err) {
+        keyFailure = err && err.message ? err.message : String(err);
+        console.log('[key] keyHttpStatus=null failureErrorText=' + keyFailure.slice(0, 200));
+      }
+
+      let keyJson = null;
+      if (keyResult && keyResult.status >= 200 && keyResult.status < 300) {
+        try { keyJson = JSON.parse(keyResult.text); } catch {}
+      }
+      let keyObj = keyJson && keyJson.apiKey;
+      let key = typeof keyObj === 'string' ? keyObj : (keyObj && (keyObj.key || keyObj.apiKey));
+      if (!key) {
+        console.log('[key] primary Node request did not yield a key; trying UI fallback');
+        try {
+          await page.evaluate(() => {
+            const els = [...document.querySelectorAll('button,a,[role="button"]')].filter((e) => {
+              const r = e.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && /API Keys|API key|Settings|Developer/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' '));
+            });
+            if (els.length) els[els.length - 1].click();
+          });
+          await new Promise((r) => setTimeout(r, 2500));
+          await shot('04-api-keys-page.png');
+          const uiResponse = page.waitForResponse((resp) => /\/(api-key|apikey|keys)(?:\/|\?|$)/i.test(resp.url()), { timeout: 30000 }).catch(() => null);
+          const clicked = await page.evaluate(() => {
+            const els = [...document.querySelectorAll('button,a,[role="button"]')].filter((e) => {
+              const r = e.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && /Create|Generate|New.*Key|API Key/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' '));
+            });
+            if (!els.length) return false;
+            els[els.length - 1].click();
+            return true;
+          });
+          console.log('[key] uiCreateClicked=' + clicked);
+          const uiResp = await uiResponse;
+          if (uiResp) {
+            const u = new URL(uiResp.url());
+            console.log('[key] ui response method=' + uiResp.request().method() + ' origin=' + u.origin + ' pathname=' + u.pathname + ' status=' + uiResp.status());
+            const uiText = (await uiResp.text()).slice(0, 500);
+            let uiJson = null; try { uiJson = JSON.parse(uiText); } catch {}
+            const uiObj = uiJson && uiJson.apiKey;
+            key = typeof uiObj === 'string' ? uiObj : (uiObj && (uiObj.key || uiObj.apiKey));
+            keyResult = { status: uiResp.status(), text: uiText };
+          }
+          await shot('05-after-create-key.png');
+        } catch (err) {
+          keyFailure = err && err.message ? err.message : String(err);
+          console.log('[key] fallback failureErrorText=' + keyFailure.slice(0, 200));
+          await shot('04-api-keys-page.png');
+          await shot('05-after-create-key.png');
+        }
+      } else {
+        await shot('04-api-keys-page.png');
+        await shot('05-after-create-key.png');
+      }
+      page.off('requestfailed', keyRequestFailed);
+      page.off('response', keyResponse);
+      const keyStatus = keyResult ? keyResult.status : null;
+      console.log('[key] keyCreated=' + Boolean(key) + ' keyLength=' + (key ? key.length : 0) + ' keyHttpStatus=' + (keyStatus === null ? 'null' : keyStatus) + (keyFailure ? ' failureErrorText=' + keyFailure.slice(0, 200) : ''));
+      if (!key) throw new Error('key creation failed: ' + (keyFailure || (keyResult ? keyResult.text.slice(0, 200) : 'no response')));
+      return{key,teamId,loginStatus:status,keyStatus};
     }finally{page.off('response',onResponse);}
   }catch(err){
     console.log('[login] tourDismissed='+tourDismissed+' captchaAppeared='+captchaAppeared+' captchaSolved='+captchaSolved+' modalSubmitEnabledAfterCaptcha='+modalSubmitEnabledAfterCaptcha);
