@@ -182,20 +182,31 @@ async function signUp(exit, index) {
 
   const mailFilter = (b) => /1min/i.test(b) || /password to log in|initial access/i.test(b);
   const pw = await pollMailGas(box, { filter: mailFilter, newerThan: signupStartedAt });
+  console.log('[mail] passwordFound=' + Boolean(pw.code) + ' passwordLength=' + (pw.code ? pw.code.length : 0));
   if (!pw.code) console.log('[debug] mail seen:', JSON.stringify((pw.seen || []).slice(0, 5)));
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
-  console.log(`[step] logging in as ${email} with initial password (len=${pw.code.length})`);
-  const li = await exitJson(exit, `${API}/auth/login`, { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
-  console.log('[debug] login response:', li.status, li.text.slice(0, 300));
-  const token2 = li.json && li.json.user && li.json.user.token;
-  if (!token2) throw new Error(`login HTTP ${li.status}: ${li.text.slice(0, 200)}`);
-  const teamId = (li.json.user.teams[0] && li.json.user.teams[0].teamId) || teamUuid;
-  const created = await exitJson(exit, `${API}/api/teams/${teamId}/keys`, {
-    method: 'POST', headers: { ...PANEL_HEADERS, 'X-Auth-Token': `Bearer ${token2}` }, body: {},
-  });
-  const keyObj = created.json && created.json.apiKey;
-  const key = typeof keyObj === 'string' ? keyObj : (keyObj && (keyObj.key || keyObj.apiKey));
-  if (!key) throw new Error(`key mint HTTP ${created.status}: ${created.text.slice(0, 160)}`);
+  let key;
+  let teamId;
+  if (BROWSER) {
+    const { browserLoginAndMint } = require('./browser-signup');
+    const loginResult = await browserLoginAndMint({ email, password: pw.code });
+    key = loginResult.key;
+    teamId = loginResult.teamId;
+    console.log('[login] browser login status=' + loginResult.loginStatus + ' key status=' + loginResult.keyStatus);
+  } else {
+    console.log('[step] logging in as ' + email + ' with initial password (len=' + pw.code.length + ')');
+    const li = await exitJson(exit, '${API}/auth/login', { method: 'POST', headers: PANEL_HEADERS, body: { email, password: pw.code } });
+    console.log('[debug] login response:', li.status, li.text.slice(0, 300));
+    const token2 = li.json && li.json.user && li.json.user.token;
+    if (!token2) throw new Error('login HTTP ' + li.status + ': ' + li.text.slice(0, 200));
+    teamId = (li.json.user.teams[0] && li.json.user.teams[0].teamId) || teamUuid;
+    const created = await exitJson(exit, '${API}/api/teams/' + teamId + '/keys', {
+      method: 'POST', headers: { ...PANEL_HEADERS, 'X-Auth-Token': 'Bearer ' + token2 }, body: {},
+    });
+    const keyObj = created.json && created.json.apiKey;
+    key = typeof keyObj === 'string' ? keyObj : (keyObj && (keyObj.key || keyObj.apiKey));
+    if (!key) throw new Error('key mint HTTP ' + created.status + ': ' + created.text.slice(0, 160));
+  }
 
   const gate = await exitJson(exit, `${API}/openai/v1/chat/completions`, {
     method: 'POST',
