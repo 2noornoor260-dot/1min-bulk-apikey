@@ -238,6 +238,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   await fillInput(page, duckAddress, 'duck address|username|@duck\.com');
   await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
   await clickContinue(page);
+  await handleDuckCaptcha(page, timeoutMs);
   await checkForRateLimit(page);
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
   await checkForRateLimit(page);
@@ -280,7 +281,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
       const body = document.body ? document.body.innerText : '';
       return values.concat(body.match(/[a-z0-9._-]+@duck\.com/gi) || []);
     });
-    privateAddress = visible.find((value) => /@duck\.com$/i.test(value)) || '';
+    privateAddress = visible.find((value) => /@duck\.com$/i.test(value) && value.toLowerCase() !== duckAddress.toLowerCase()) || '';
     if (!privateAddress) await sleep(700);
   }
   if (!privateAddress) throw new Error('DuckDuckGo account created but no private @duck.com address was returned');
