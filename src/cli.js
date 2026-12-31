@@ -26,6 +26,8 @@ const GAS_MAIL_URL = process.env.GAS_MAIL_URL || '';
 const GAS_MAIL_TOKEN = process.env.GAS_MAIL_TOKEN || '';
 const DDG_TOKEN = process.env.DDG_TOKEN || '';
 const EXISTING_EMAIL = process.env.EXISTING_EMAIL || '';
+const DDG_PROBE = process.env.DDG_PROBE === 'true';
+let PREGENERATED_DDG_EMAIL = '';
 const DDG_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function randName() {
@@ -80,7 +82,50 @@ function messageText(m) {
   return allStrings(m).join(' ').replace(/<[^>]+>/g, ' ');
 }
 
+async function probeDuckAddresses() {
+  if (!DDG_TOKEN) throw new Error('DDG_TOKEN is required');
+  const results = [];
+  for (let i = 0; i < 2; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 3000));
+    const res = await fetch('https://quack.duckduckgo.com/api/email/addresses', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + DDG_TOKEN, 'User-Agent': DDG_USER_AGENT, Accept: 'application/json', 'Content-Length': '0', 'Cache-Control': 'no-cache, no-store' },
+    });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch {}
+    const raw = json && json.address;
+    const email = raw ? (/@duck\.com$/i.test(raw) ? raw : raw + '@duck.com') : '';
+    const item = {
+      status: res.status,
+      email,
+      contentType: res.headers.get('content-type') || '',
+      cacheControl: res.headers.get('cache-control') || '',
+      retryAfter: res.headers.get('retry-after') || '',
+    };
+    results.push(item);
+    console.log('[duck-probe] request=' + (i + 1) + ' ' + JSON.stringify({
+      status: item.status, address: item.email,
+      isOldDriverAddress: item.email.toLowerCase() === 'driver-wok-stood@duck.com',
+      matchesFirst: i === 0 ? false : item.email.toLowerCase() === results[0].email.toLowerCase(),
+      contentType: item.contentType, cacheControl: item.cacheControl, retryAfter: item.retryAfter,
+    }));
+    if (!res.ok || !email) throw new Error('DDG probe request ' + (i + 1) + ' failed: HTTP ' + res.status + ' ' + text.slice(0, 200));
+  }
+  const old = results.some((x) => x.email.toLowerCase() === 'driver-wok-stood@duck.com');
+  const same = results[0].email.toLowerCase() === results[1].email.toLowerCase();
+  console.log('[duck-probe] summary ' + JSON.stringify({ oldDriverAddress: old, addressesMatch: same }));
+  if (old || same) throw new Error('DDG probe stop: old or duplicate address detected; 1min.ai was not touched');
+  PREGENERATED_DDG_EMAIL = results[1].email;
+  console.log('[duck-probe] two fresh distinct addresses; continuing with second address');
+}
+
 async function mailboxDuck({ avoidEmail = '' } = {}) {
+  if (PREGENERATED_DDG_EMAIL) {
+    const email = PREGENERATED_DDG_EMAIL;
+    PREGENERATED_DDG_EMAIL = '';
+    console.log('[duck] using probed fresh address=' + email);
+    return { email, address: email.replace(/@duck\.com$/i, ''), inboxId: '', id: 'duck-' + Date.now(), provider: 'duckduckgo' };
+  }
   if (!DDG_TOKEN) throw new Error('DDG_TOKEN is required');
   const res = await fetch('https://quack.duckduckgo.com/api/email/addresses', {
     method: 'POST',
@@ -102,7 +147,6 @@ async function mailboxDuck({ avoidEmail = '' } = {}) {
   }
   return { email, address, inboxId: '', id: 'duck-' + Date.now(), provider: 'duckduckgo' };
 }
-
 async function pollMailGas(box, { timeoutMs = 180000, filter, newerThan = 0 }) {
   const alias = box.email;
   const t0 = Date.now();
@@ -268,6 +312,9 @@ function saveAccounts(l) { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(l, nul
 
 async function main() {
   console.log('[config] hasGasUrl=' + Boolean(GAS_MAIL_URL) + ' hasGasToken=' + Boolean(GAS_MAIL_TOKEN) + ' hasDdgToken=' + Boolean(DDG_TOKEN));
+  if (DDG_PROBE && !EXISTING_EMAIL) {
+    await probeDuckAddresses();
+  }
   console.log(`minting ${COUNT} account(s) — mode: ${EXISTING_EMAIL ? 'existing_email login-only' : (BROWSER ? 'browser (DuckDuckGo alias, auto slide-captcha)' : 'HTTP')}, mail bridge: Google Apps Script`);
   const accounts = loadAccounts();
   let made = 0;
