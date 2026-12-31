@@ -1177,8 +1177,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
     if (state.inputs.length || /passphrase|duck address|continue/i.test(state.body)) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  const currentPages = await browser.pages();
-  for (const p of currentPages) if (p !== active && p.url() === 'about:blank') { try { await p.close(); } catch {} }
+  for (const p of await browser.pages()) if (p !== active && p.url() === 'about:blank') { try { await p.close(); } catch {} }
   try { await active.screenshot({ path: 'ddg-after-click.png' }); } catch {}
   const info = await inspectDuckInputs(active);
   console.log('[duck] after-click active url=' + redactDuckUrl(info.url) + ' title=' + JSON.stringify(info.title));
@@ -1190,14 +1189,10 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
     await new Promise((r) => setTimeout(r, 1500));
     await logDuckPage(active, 'ddg-after-login-path.png');
   }
-  if (!await setDuckAddress(active, 'uniqemailbatot')) {
-    try { await active.screenshot({ path: 'ddg-otp-after.png' }); } catch {}
-    throw new Error('DuckDuckGo address field not found; selector search exhausted frames and shadow roots');
-  }
   const baseline = await gasBridgeMessages(gasMailUrl, gasMailToken, { limit: 10, unread_only: 'true' });
   console.log('[duck] OTP baseline:', JSON.stringify({ baselineCount: baseline.length, ids: baseline.map(mailId).filter(Boolean) }));
-  const otpClickedAt = Date.now();
   const otpResponses = [];
+  const loginlinkResponses = [];
   const onOtpRequest = (req) => {
     if (/duckduckgo\.com/i.test(req.url())) console.log('[duck] OTP request:', JSON.stringify({ method: req.method(), url: redactDuckUrl(req.url()) }));
   };
@@ -1206,22 +1201,48 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
     const item = { url: redactDuckUrl(resp.url()), status: resp.status(), body: '' };
     try { item.body = (await resp.text()).slice(0, 300).replace(/\s+/g, ' '); } catch {}
     otpResponses.push(item);
-    console.log('[duck] OTP network:', JSON.stringify(item));
+    if (/quack\.duckduckgo\.com\/api\/auth\/loginlink/i.test(resp.url())) {
+      loginlinkResponses.push(item);
+      console.log('[duck] loginlink response:', JSON.stringify({ status: item.status, body: item.body }));
+    } else console.log('[duck] OTP network:', JSON.stringify(item));
   };
   active.on('request', onOtpRequest);
   active.on('response', onOtpResponse);
   try {
-    if (!await clickDuckText(active, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
-    await new Promise((r) => setTimeout(r, 5000));
-    try { await active.screenshot({ path: 'ddg-after-continue.png' }); } catch {}
-    const afterContinue = await inspectDuckInputs(active);
-    console.log('[duck] after-continue url=' + redactDuckUrl(afterContinue.url) + ' title=' + JSON.stringify(afterContinue.title));
-    console.log('[duck] after-continue body.first500=' + JSON.stringify(afterContinue.body));
+    let otpClickedAt = 0;
+    let loginlinkOk = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (attempt > 1) {
+        console.log('[duck] loginlink captcha retry reload=' + (attempt - 1) + '/2');
+        await active.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      if (!await setDuckAddress(active, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
+      const responseIndex = loginlinkResponses.length;
+      otpClickedAt = Date.now();
+      if (!await clickDuckText(active, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
+      await new Promise((r) => setTimeout(r, 5000));
+      try { await active.screenshot({ path: 'ddg-after-continue.png' }); } catch {}
+      const afterContinue = await inspectDuckInputs(active);
+      const attemptResponse = loginlinkResponses.slice(responseIndex).find((item) => /quack\.duckduckgo\.com\/api\/auth\/loginlink/i.test(item.url));
+      const loginlinkStatus = attemptResponse ? attemptResponse.status : null;
+      const botCaptcha = /Unfortunately, bots use DuckDuckGo too|select all squares containing a duck/i.test(afterContinue.body);
+      console.log('[duck] Continue attempt:', JSON.stringify({ attempt, loginlinkStatus, botCaptcha, url: redactDuckUrl(afterContinue.url), bodyFirst500: afterContinue.body.slice(0, 500) }));
+      if (loginlinkStatus === 401 || botCaptcha) {
+        if (attempt === 3) throw new Error('DuckDuckGo bot captcha persisted after 2 reloads (loginlink 401)');
+        continue;
+      }
+      loginlinkOk = loginlinkStatus === 200 || /Check your inbox!/i.test(afterContinue.body);
+      if (loginlinkOk) break;
+    }
+    if (!loginlinkOk) throw new Error('DuckDuckGo loginlink did not succeed or show Check your inbox');
     let mail;
     try {
       mail = await waitForDuckLoginMail(gasMailUrl, gasMailToken, otpClickedAt, 45000, baseline);
     } catch (firstError) {
-      console.log('[duck] no new OTP after 45s; clicking Resend once; reason=' + firstError.message);
+      const currentBody = await active.evaluate(() => document.body ? document.body.innerText.slice(0, 500) : '');
+      if (!/Check your inbox!/i.test(currentBody)) throw firstError;
+      console.log('[duck] no new OTP after 45s on Check your inbox; clicking Resend once; reason=' + firstError.message);
       if (!await clickDuckText(active, /^Resend$/i)) throw new Error('DuckDuckGo Resend link not found after 45s');
       mail = await waitForDuckLoginMail(gasMailUrl, gasMailToken, Date.now(), 60000, baseline);
     }
@@ -1235,10 +1256,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
       console.log('[duck] trying passphrase first; wordCount=4');
       if (!await setDuckAddress(active, mail.passphrase)) throw new Error('DuckDuckGo passphrase field not found');
       if (!await clickDuckText(active, /^Sign In$/i)) throw new Error('DuckDuckGo Sign In button not found');
-      if (await waitForSuccess()) {
-        console.log('[duck] signed in with passphrase; otpNetworkCount=' + otpResponses.length);
-        return true;
-      }
+      if (await waitForSuccess()) { console.log('[duck] signed in with passphrase; otpNetworkCount=' + otpResponses.length); return true; }
       console.log('[duck] passphrase sign-in did not reach success; body=' + JSON.stringify((await active.evaluate(() => document.body ? document.body.innerText.slice(0, 400) : '')).slice(0, 400)));
     }
     if (mail.loginUrl) {
@@ -1247,10 +1265,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
       await new Promise((r) => setTimeout(r, 3000));
       console.log('[duck] OTP final url=' + redactDuckUrl(active.url()));
       console.log('[duck] OTP body.first400=' + JSON.stringify(await active.evaluate(() => document.body ? document.body.innerText.slice(0, 400) : '')));
-      if (await waitForSuccess()) {
-        console.log('[duck] signed in with OTP link; otpNetworkCount=' + otpResponses.length);
-        return true;
-      }
+      if (await waitForSuccess()) { console.log('[duck] signed in with OTP link; otpNetworkCount=' + otpResponses.length); return true; }
     }
     try { await active.screenshot({ path: 'ddg-otp-after.png' }); } catch {}
     const body = await active.evaluate(() => document.body ? document.body.innerText.slice(0, 400) : '');
