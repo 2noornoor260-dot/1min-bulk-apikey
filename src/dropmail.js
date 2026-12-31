@@ -1,6 +1,13 @@
 'use strict';
 
-const ENDPOINT = 'https://dropmail.me/api/graphql/';
+const ENDPOINT = 'https://dropmail.me/api/graphql';
+
+function normalizeToken(value) {
+  let token = String(value || '').trim();
+  const embedded = token.match(/^https:\/\/dropmail\.me\/api\/graphql\/(.+?)\/?$/i);
+  if (embedded) token = embedded[1].trim();
+  return token.replace(/^\/+|\/+$/g, '');
+}
 
 function scrub(value, secret) {
   const text = String(value || '');
@@ -42,8 +49,9 @@ function addressOf(address) {
 
 class DropMailClient {
   constructor(token, { endpoint = ENDPOINT } = {}) {
-    this.token = String(token || '');
-    this.endpoint = endpoint;
+    this.token = normalizeToken(token);
+    const base = String(endpoint || ENDPOINT).trim().replace(/\/+$/, '');
+    this.endpoint = `${base}/${encodeURIComponent(this.token)}`;
     if (!this.token) throw new Error('DROPMAIL_TOKEN is required');
   }
 
@@ -53,7 +61,6 @@ class DropMailClient {
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + this.token,
       },
       body: JSON.stringify({ query, variables }),
       redirect: 'follow',
@@ -61,7 +68,10 @@ class DropMailClient {
     const text = await response.text();
     let payload = null;
     try { payload = JSON.parse(text); } catch {}
-    if (!response.ok) throw new Error('DropMail GraphQL HTTP ' + response.status);
+    if (!response.ok) {
+      const summary = scrub(text.replace(/\s+/g, ' ').trim().slice(0, 300), this.token) || 'empty response body';
+      throw new Error(`DropMail GraphQL HTTP ${response.status}: ${summary}`);
+    }
     if (!payload || !payload.data) {
       const errors = payload && payload.errors;
       const detail = Array.isArray(errors) ? errors.map((item) => item.message).join('; ') : 'invalid response';
