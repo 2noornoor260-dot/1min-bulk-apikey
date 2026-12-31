@@ -1316,8 +1316,6 @@ function loadDuckExtension(extPath) {
 
 async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailToken, timeoutMs = 90000 }) {
   const puppeteer = loadPuppeteer();
-  const ddgExtPath = process.env.DDG_EXT_PATH || '';
-  loadDuckExtension(ddgExtPath);
   const browser = await puppeteer.launch({
     executablePath: findChrome(),
     headless: false,
@@ -1331,28 +1329,17 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
       '--hide-scrollbars',
       '--mute-audio',
       '--no-first-run',
-      '--disable-extensions-except=' + ddgExtPath,
-      '--load-extension=' + ddgExtPath,
     ],
   });
   let page;
   try {
     page = await browser.newPage();
-    let extensionLoaded = false;
-    for (let i = 0; i < 10; i++) {
-      extensionLoaded = browser.targets().some((target) => /^chrome-extension:\/\//.test(target.url()));
-      if (extensionLoaded) break;
-      await sleep(500);
-    }
-    console.log('[duck] extensionLoaded=' + extensionLoaded);
-    if (!extensionLoaded) throw new Error('DuckDuckGo extension target was not loaded');
     console.log('[config] hasGasUrl=' + Boolean(gasMailUrl) + ' hasGasToken=' + Boolean(gasMailToken));
     page.on('console', (msg) => { if (msg.type() === 'error') console.log('[duck] console.error=' + msg.text()); });
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
     await page.setViewport({ width: 1280, height: 900 });
-    await ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, browser);
     console.log('[step] navigating');
     await page.goto(SIGNUP_URL, { waitUntil: 'networkidle2', timeout: timeoutMs });
 
