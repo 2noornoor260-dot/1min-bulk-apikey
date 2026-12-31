@@ -32,41 +32,12 @@ jobs:
             npm install --no-save puppeteer-core
           fi
 
-      - name: Install Chromium and official DuckDuckGo extension
-        env:
-          DDG_EXT_PATH: ${{ runner.temp }}/ddg-extension
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq chromium curl unzip python3
-          rm -rf "$DDG_EXT_PATH"
-          mkdir -p "$DDG_EXT_PATH"
-          curl -fsSL "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx3&x=id%3Dbkdgflcldnnnapblkhphbgpggdiikppg%26installsource%3Dondemand%26uc" -o "$RUNNER_TEMP/ddg.crx"
-          python3 - "$RUNNER_TEMP/ddg.crx" "$DDG_EXT_PATH" <<'PY'
-          import json, pathlib, sys, zipfile
-          src, dst = sys.argv[1], pathlib.Path(sys.argv[2])
-          data = pathlib.Path(src).read_bytes()
-          if data[:4] == b"Cr24":
-              version = int.from_bytes(data[4:8], "little")
-              header_size = int.from_bytes(data[8:12], "little")
-              data = data[12 + header_size:]
-              print("CRX version:", version)
-          if data[:2] != b"PK":
-              raise SystemExit("Downloaded DuckDuckGo package is not a CRX/ZIP")
-          zip_path = pathlib.Path(src).with_suffix(".zip")
-          zip_path.write_bytes(data)
-          with zipfile.ZipFile(zip_path) as z:
-              z.extractall(dst)
-          manifest = json.loads((dst / "manifest.json").read_text())
-          if not manifest.get("name") or not manifest.get("manifest_version"):
-              raise SystemExit("manifest.json is invalid")
-          print("DDG manifest valid:", json.dumps({"name": manifest["name"], "manifest_version": manifest["manifest_version"]}))
-          PY
-
       - name: Mint accounts (headless Chromium, via referral link)
         env:
           DDG_EXT_PATH: ${{ runner.temp }}/ddg-extension
           GAS_MAIL_URL: ${{ secrets.GAS_MAIL_URL }}
           GAS_MAIL_TOKEN: ${{ secrets.GAS_MAIL_TOKEN }}
+          DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
           CHROME_PATH: /usr/bin/chromium
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
