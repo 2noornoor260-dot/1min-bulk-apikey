@@ -954,8 +954,15 @@ function duckMailText(message) {
 
 function duckPassphrase(text) {
   const s = String(text || '').replace(/=\r?\n/g, '').replace(/=3D/gi, '=').replace(/\s+/g, ' ').trim();
-  const m = /(?:one[- ]time passphrase|passphrase)[^A-Za-z]{0,100}([A-Za-z][A-Za-z'-]{2,}(?:\s+[A-Za-z][A-Za-z'-]{2,}){3})(?!\s+[A-Za-z])/i.exec(s);
-  return m ? m[1].trim().split(/\s+/).slice(0, 4).join(' ') : null;
+  const patterns = [
+    /(?:open DuckDuckGo tab|passphrase)\s*:\s*([A-Za-z][A-Za-z'-]{2,}(?:\s+[A-Za-z][A-Za-z'-]{2,}){3})/i,
+    /(?:one[- ]time passphrase|passphrase)[^:]{0,120}:\s*([A-Za-z][A-Za-z'-]{2,}(?:\s+[A-Za-z][A-Za-z'-]{2,}){3})/i,
+  ];
+  for (const pattern of patterns) {
+    const m = pattern.exec(s);
+    if (m) return m[1].trim().split(/\s+/).slice(0, 4).join(' ');
+  }
+  return null;
 }
 
 function mailId(message) {
@@ -985,9 +992,9 @@ async function waitForDuckLoginMail(gasMailUrl, gasMailToken, clickedAt, timeout
       if (!isNewEmail) continue;
       if (!/support@duck\.com/i.test(text) && !/duckduckgo/i.test(text)) continue;
       const otpLinkHasAmpEntity = /&amp;|&#x26;/i.test(raw);
-      const cleaned = text.replace(/\s+/g, '').replace(/=3D/gi, '=').replace(/&amp;/gi, '&').replace(/&#x26;/gi, '&');
-      const linkMatch = cleaned.match(/https:\/\/duckduckgo\.com\/email\/login\?[^\s<>"']+/i);
-      const loginUrl = linkMatch ? linkMatch[0].replace(/[.)>,;]+$/, '') : null;
+      const linkSource = text.replace(/=\r?\n/g, '').replace(/\r?\n/g, ' ');
+      const linkMatch = linkSource.match(/https:\/\/duckduckgo\.com\/email\/login\?[^\s<>"']+/i);
+      const loginUrl = linkMatch ? linkMatch[0].replace(/[.)>,;]+$/, '').replace(/\s+/g, '') : null;
       const passphrase = duckPassphrase(text);
       console.log('[duck] OTP mail diagnostics:', JSON.stringify({
         baselineCount: baselineIds.size, emailCount: messages.length, isNewEmail: true,
