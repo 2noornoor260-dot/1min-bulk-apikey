@@ -7,6 +7,10 @@ on:
       count:
         description: 'accounts per job (keep <= 3 per IP)'
         default: '1'
+      existing_email:
+        description: 'existing account email for login-only test'
+        required: false
+        default: ''
 
 jobs:
   mint:
@@ -43,6 +47,7 @@ jobs:
           GAS_MAIL_URL: ${{ secrets.GAS_MAIL_URL }}
           GAS_MAIL_TOKEN: ${{ secrets.GAS_MAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
+          EXISTING_EMAIL: ${{ inputs.existing_email }}
           CHROME_PATH: /usr/bin/chromium
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
