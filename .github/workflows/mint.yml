@@ -32,6 +32,11 @@ jobs:
             npm install --no-save puppeteer-core
           fi
 
+      - name: Install Chromium
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq chromium
+
       - name: Mint accounts (headless Chromium, via referral link)
         env:
           DDG_EXT_PATH: ${{ runner.temp }}/ddg-extension
