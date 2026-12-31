@@ -235,7 +235,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   await page.goto(DDG_HOME, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await sleep(1000);
   await clickText(page, /Get Started/i);
-  await fillInput(page, duckAddress, 'duck address|username|@duck\\.com');
+  await fillInput(page, duckAddress, 'duck address|username|@duck\.com');
   await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
   await clickContinue(page);
   await checkForRateLimit(page);
