@@ -1503,11 +1503,22 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
     if (!submitInfo) throw new Error('modal Sign Up button not found');
 
     const signupResponses = [];
+    const signupRequests = [];
+    let signupSubmitInFlight = false;
+    const onRequest = (req) => {
+      if (req.method() === 'POST' && /\/auth\/signup(?:\?|$)/i.test(req.url())) {
+        const item = { number: signupRequests.length + 1, at: new Date().toISOString(), method: req.method(), url: req.url() };
+        signupRequests.push(item);
+        console.log('[debug] signup request:', JSON.stringify({ number: item.number, at: item.at, method: item.method, url: item.url }));
+      }
+    };
     const onResponse = (resp) => {
       const url = resp.url();
       if (/signup/i.test(url)) {
-        console.log('[debug] signup response:', JSON.stringify({ status: resp.status(), url }));
-        signupResponses.push({ status: resp.status(), url });
+        const item = { number: signupResponses.length + 1, at: new Date().toISOString(), status: resp.status(), url };
+        if (resp.status() < 200 || resp.status() >= 300) item.body = '';
+        console.log('[debug] signup response:', JSON.stringify(item));
+        signupResponses.push(item);
       }
     };
     const onRequestFailed = (req) => {
@@ -1516,9 +1527,12 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
         console.log('[debug] signup request failed:', JSON.stringify({ error: f ? f.errorText : 'unknown', url: req.url() }));
       }
     };
+    page.on('request', onRequest);
     page.on('response', onResponse);
     page.on('requestfailed', onRequestFailed);
     const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
+    if (signupSubmitInFlight) throw new Error('Sign Up submit already in flight; duplicate click blocked');
+    signupSubmitInFlight = true;
     if (!submitInfo.disabled && submitInfo.box && submitInfo.box.width > 0 && submitInfo.box.height > 0) {
       const sx = submitInfo.box.x + submitInfo.box.width / 2;
       const sy = submitInfo.box.y + submitInfo.box.height / 2;
@@ -1535,9 +1549,11 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
     try {
       resp = await respPromise;
     } finally {
+      page.off('request', onRequest);
       page.off('response', onResponse);
       page.off('requestfailed', onRequestFailed);
     }
+    console.log('[debug] signupRequests:', JSON.stringify(signupRequests));
     console.log('[debug] signup response captured:', JSON.stringify({ status: resp.status(), url: resp.url(), count: signupResponses.length }));
     const status = resp.status();
     const text = await resp.text();
