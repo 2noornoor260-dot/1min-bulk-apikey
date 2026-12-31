@@ -192,6 +192,7 @@ function loadAccounts() { try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE,
 function saveAccounts(l) { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(l, null, 2) + '\n'); }
 
 async function main() {
+  console.log('[config] hasGasUrl=' + Boolean(GAS_MAIL_URL) + ' hasGasToken=' + Boolean(GAS_MAIL_TOKEN));
   console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (DuckDuckGo alias, auto slide-captcha)' : 'HTTP'}, mail bridge: Google Apps Script`);
   const accounts = loadAccounts();
   let made = 0;
