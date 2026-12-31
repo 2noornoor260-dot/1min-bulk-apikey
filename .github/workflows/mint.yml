@@ -48,7 +48,22 @@ jobs:
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
-          xvfb-run -a node src/cli.js --count 1 --browser --gap 8000
+          set +e
+          xvfb-run -a node src/cli.js --count 1 --browser --gap 8000 2>&1 | tee error.log
+          status=${PIPESTATUS[0]}
+          {
+            echo "workflow=mint-keys"
+            echo "count=1"
+            echo "dropmail_token_present=$([ -n "${DROPMAIL_TOKEN:-}" ] && echo true || echo false)"
+            echo "ddg_token_present=$([ -n "${DDG_TOKEN:-}" ] && echo true || echo false)"
+            echo "exit_status=${status}"
+            if [ "${status}" -eq 0 ]; then
+              echo "result=passed"
+            else
+              echo "result=failed; inspect error.log and the captured diagnostic images"
+            fi
+          } > encountered-issues.txt
+          exit "${status}"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -56,6 +71,8 @@ jobs:
           name: diagnostic-${{ matrix.job }}
           path: |
             accounts.json
+            error.log
+            encountered-issues.txt
             debug-fail.png
             01-login-filled.png
             02-login-after-captcha.png
