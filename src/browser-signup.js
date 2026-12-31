@@ -977,15 +977,25 @@ async function clickDuckText(page, re) {
 
 async function setDuckAddress(page, value) {
   return page.evaluate((v) => {
-    const input = [...document.querySelectorAll('input')].find((el) => {
+    const roots = [];
+    const visit = (root) => {
+      roots.push(root);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) visit(el.shadowRoot);
+      }
+    };
+    visit(document);
+    const candidates = roots.flatMap((root) => [...root.querySelectorAll('input,textarea')]);
+    const input = candidates.find((el) => {
       const hint = ((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-      return el.offsetParent && (/duck address|email|address|username/.test(hint) || el.type === 'text');
+      return /duck address|email|address|username|passphrase|one-time/.test(hint) || el.type === 'text';
     });
     if (!input) return false;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
     setter.call(input, v);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     return true;
   }, value);
 }
@@ -1040,7 +1050,13 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
     await rejectUnexpectedDuckCaptcha(page, timeoutMs);
     throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
   }
-  await new Promise((r) => setTimeout(r, 500));
+  await new Promise((r) => setTimeout(r, 1000));
+  await page.waitForFunction(() => {
+    const roots = [];
+    const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
+    visit(document);
+    return roots.some((root) => [...root.querySelectorAll('input,textarea')].some((el) => /duck address|email|address|username|passphrase|one-time/i.test((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')) || el.type === 'text'));
+  }, { timeout: 10000 }).catch(() => {});
   if (!await setDuckAddress(page, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
   if (!await clickDuckText(page, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
   await rejectUnexpectedDuckCaptcha(page, timeoutMs);
