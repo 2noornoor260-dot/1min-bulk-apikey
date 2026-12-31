@@ -1629,11 +1629,17 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       const respPromise = page.waitForResponse((r) => /\/auth\/login(?:\?|$)/i.test(r.url()), { timeout: 30000 });
       const button = await page.evaluate(() => {
         const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
-        const el = [...modal.querySelectorAll('button,[role="button"],a')].find((e) => /^log\s*in$/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim()));
-        if (!el) return false;
-        el.click(); return true;
+        const candidates = [...modal.querySelectorAll('button,[role="button"],a')].filter((e) => {
+          const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && /^log\s*in$/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim());
+        });
+        const el = candidates[candidates.length - 1];
+        if (!el) return { clicked: false, count: 0 };
+        el.click();
+        return { clicked: true, count: candidates.length, tag: el.tagName };
       });
-      if (!button) throw new Error('modal Log In button not found');
+      console.log('[login] modal button candidates=' + (button.count || 0));
+      if (!button.clicked) throw new Error('modal Log In button not found');
       const resp = await respPromise;
       let text = '';
       try { text = await resp.text(); } catch {}
