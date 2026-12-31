@@ -1568,174 +1568,125 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     executablePath: findChrome(),
     headless: false,
     ignoreDefaultArgs: ['--enable-automation'],
-    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled', '--window-size=1280,900', '--hide-scrollbars', '--mute-audio', '--no-first-run'],
+    args: ['--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-blink-features=AutomationControlled','--window-size=1280,900','--hide-scrollbars','--mute-audio','--no-first-run'],
   });
   let page;
+  let tourDismissed = false;
   let captchaAppeared = false;
   let captchaSolved = false;
   let modalSubmitEnabledAfterCaptcha = false;
   const shot = async (name, fullPage = false) => { try { await page.screenshot({ path: name, fullPage }); } catch {} };
-  const loginModalState = async () => page.evaluate(() => {
+
+  const closeTour = async () => {
+    const first = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
+    await new Promise((r) => setTimeout(r, 400));
+    const second = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
+    const visible = await page.evaluate(() => /Workspace Management/i.test(document.body ? document.body.innerText : ''));
+    tourDismissed = !visible && (Boolean(first.found && first.closed) || Boolean(second.found && second.closed) || !visible);
+    console.log('[login] tourDismissed=' + tourDismissed);
+    return !visible;
+  };
+
+  const modalState = async () => page.evaluate(() => {
     const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
-    const inputs = [...document.querySelectorAll('input')].filter((e) => visible(e) && e.type !== 'hidden');
-    const pass = inputs.find((e) => e.type === 'password') || inputs.find((e) => /pass/i.test((e.placeholder||'')+' '+(e.name||'')));
-    let root = pass || inputs[0] || document.body;
-    for (let i=0; i<10 && root.parentElement; i++) {
-      const buttons = [...root.querySelectorAll('button,[role="button"],a')].filter((e) => visible(e) && /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
-      if (buttons.length) return { root, buttons };
-      root = root.parentElement;
-    }
-    const buttons = [...document.querySelectorAll('button,[role="button"],a')].filter((e) => visible(e) && /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
-    return { root: document.body, buttons };
-  });
-  const modalInfo = async () => page.evaluate(() => {
-    const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
-    const inputs = [...document.querySelectorAll('input')].filter((e) => visible(e) && e.type !== 'hidden');
-    const emailInput = inputs.find((e) => e.type === 'email' || /email|user|login/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||''))) || inputs[0];
-    const passInput = inputs.find((e) => e.type === 'password' || /pass/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||''))) || inputs[1];
-    const valueOf = (e) => e ? String(e.value || '') : '';
-    return { emailFound: !!emailInput, passwordFound: !!passInput, emailFilled: !!valueOf(emailInput), passwordFilled: !!valueOf(passInput), inputCount: inputs.length };
-  });
-  try {
-    page = await browser.newPage();
-    await page.setViewport({ width: 1280, height: 900 });
-    await page.goto('https://app.1min.ai/', { waitUntil: 'networkidle2', timeout: timeoutMs });
-    const opened = await page.evaluate(() => {
-      const els = [...document.querySelectorAll('button,a,[role="button"]')].filter((e) => {
-        const r=e.getBoundingClientRect();
-        return r.width>0&&r.height>0&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim());
-      });
-      if (!els.length) return false;
-      els[0].click(); return true;
-    });
-    if (!opened) throw new Error('step=open-login-modal: top Log In button not found');
-    await page.waitForFunction(() => {
-      const text = document.body ? document.body.innerText : '';
-      return document.querySelectorAll('input').length >= 2 && /Forgot your password|Create an account/i.test(text);
-    }, { timeout: 20000 }).catch(() => { throw new Error('step=wait-login-modal: email/password modal not found'); });
-
-    const filled = await page.evaluate((mail, pw) => {
-      const inputs = [...document.querySelectorAll('input')].filter((e) => e.offsetParent && e.type !== 'hidden');
-      const label = (e) => ((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
-      const emailInput = inputs.find((e) => e.type==='email' || /email|user|login/.test(label(e))) || inputs[0];
-      const passInput = inputs.find((e) => e.type==='password' || /pass/.test(label(e))) || inputs[1];
-      const set = (el, value) => {
-        if (!el) return;
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
-        el.dispatchEvent(new Event('input',{bubbles:true}));
-        el.dispatchEvent(new Event('change',{bubbles:true}));
-      };
-      set(emailInput, mail); set(passInput, pw);
-      if (passInput) { passInput.focus(); passInput.blur(); }
-      return { emailFound:!!emailInput, passwordFound:!!passInput, inputCount:inputs.length, emailFilled:!!(emailInput&&emailInput.value), passwordFilled:!!(passInput&&passInput.value) };
-    }, email, password);
-    await page.keyboard.press('Tab').catch(() => {});
-    const verified = await modalInfo();
-    console.log('[login] form:', JSON.stringify({ ...filled, emailFilled: verified.emailFilled, passwordFilled: verified.passwordFilled }));
-    await shot('01-login-filled.png');
-    if (!verified.emailFilled || !verified.passwordFilled) throw new Error('step=fill-login: one or both fields remained empty');
-
-    let human = null;
-    const humanDeadline = Date.now() + 15000;
-    while (Date.now() < humanDeadline) {
-      human = await locateHumanCheckbox(page);
-      if (human.found) break;
-      await new Promise((r) => setTimeout(r, 400));
-    }
-    captchaAppeared = !!(human && human.found);
-    console.log('[login] captchaAppeared=' + captchaAppeared);
-    if (!captchaAppeared) throw new Error('step=wait-human-checkbox: I am human did not appear within 15s');
-    const hp = human.checkboxCandidate ? human.checkboxCandidate.center : human.fallbackClick;
-    await page.mouse.click(hp.x, hp.y);
-    await new Promise((r) => setTimeout(r, 1200));
-
-    let solved = false;
-    for (let attempt = 1; attempt <= 3 && !solved; attempt++) {
-      const hasSlide = await page.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''));
-      if (!hasSlide) { solved = true; break; }
-      try {
-        await waitAndSolveCaptcha(page);
-        solved = !(await page.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : '')));
-      } catch (e) {
-        console.log('[login] captcha attempt=' + attempt + ' failed: ' + e.message);
-        if (attempt < 3) await new Promise((r) => setTimeout(r, 700));
+    const emailInputs = [...document.querySelectorAll('input[placeholder*="email" i], input[type="email"]')].filter(visible);
+    const passInputs = [...document.querySelectorAll('input[type="password"]')].filter(visible);
+    let best = null;
+    for (const email of emailInputs) {
+      for (const pass of passInputs) {
+        let node = email;
+        for (let depth=0; node && depth<10; depth++, node=node.parentElement) {
+          const text = (node.innerText || '').replace(/\s+/g,' ');
+          if (node.contains(pass) && /Forgot your password|Create an account/i.test(text)) {
+            const r=node.getBoundingClientRect();
+            const area=r.width*r.height;
+            if (!best || area < best.area) best={node,email,pass,area};
+            break;
+          }
+        }
       }
     }
-    captchaSolved = solved;
-    console.log('[login] captchaSolved=' + captchaSolved);
-    if (!captchaSolved) throw new Error('step=solve-login-captcha: Tencent slider not solved after 3 attempts');
+    if (!best) return { found:false };
+    const buttons=[...best.node.querySelectorAll('button,[role="button"],a')].filter(visible).filter(e => /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+    const search=[...document.querySelectorAll('input')].find(e => visible(e) && /search|⌘K|command/i.test((e.placeholder||'')+' '+(e.getAttribute('aria-label')||'')));
+    const allText=(best.node.innerText||'').replace(/\s+/g,' ');
+    const refMatch=allText.match(/Referrer ID\s*:?\s*([^\\n]+)/i);
+    return {found:true,emailValue:best.email.value||'',passwordLength:(best.pass.value||'').length,buttonCount:buttons.length,buttonDisabled:buttons.length ? Boolean(buttons[buttons.length-1].disabled) : null,searchBarHasEmail:Boolean(search && /@duck\.com/i.test(search.value||'')),referrerShown:refMatch ? refMatch[1].trim().slice(0,120) : (allText.match(/No Referrer/i)||[''])[0],modalText:allText.slice(0,500)};
+  });
 
-    const enabledDeadline = Date.now() + 15000;
-    let submit = null;
-    while (Date.now() < enabledDeadline) {
-      const state = await page.evaluate(() => {
-        const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
-        const inputs = [...document.querySelectorAll('input')].filter((e) => visible(e) && e.type !== 'hidden');
-        const pass = inputs.find((e) => e.type === 'password') || inputs[1];
-        let root = pass || document.body;
-        let buttons = [];
-        for (let i=0; i<10 && root; i++, root=root.parentElement) {
-          buttons = [...root.querySelectorAll('button,[role="button"],a')].filter((e) => visible(e) && /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
-          if (buttons.length) break;
-        }
-        const el = buttons[buttons.length-1];
-        return el ? { found:true, disabled:!!el.disabled, tag:el.tagName, text:(el.innerText||el.textContent||'').trim() } : { found:false };
-      });
-      if (state.found && !state.disabled) { submit = state; break; }
-      await new Promise((r) => setTimeout(r, 400));
+  const fillModal = async () => page.evaluate((mail,pw) => {
+    const visible=(e)=>{if(!e)return false;const r=e.getBoundingClientRect();const s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';};
+    const emails=[...document.querySelectorAll('input[placeholder*="email" i],input[type="email"]')].filter(visible);
+    const passes=[...document.querySelectorAll('input[type="password"]')].filter(visible);
+    let root=null,emailInput=null,passInput=null;
+    for(const ei of emails) for(const pi of passes){let n=ei;for(let d=0;n&&d<10;d++,n=n.parentElement){const t=(n.innerText||'').replace(/\s+/g,' ');if(n.contains(pi)&&/Forgot your password|Create an account/i.test(t)){root=n;emailInput=ei;passInput=pi;break;}}if(root)break;} if(!root)return {found:false};
+    const set=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
+    set(emailInput,mail);set(passInput,pw);passInput.focus();passInput.blur();
+    return {found:true,emailValue:emailInput.value||'',passwordLength:(passInput.value||'').length};
+  },email,password);
+
+  try {
+    page = await browser.newPage();
+    await page.setViewport({width:1280,height:900});
+    await page.goto(SIGNUP_URL,{waitUntil:'networkidle2',timeout:timeoutMs});
+    await closeTour();
+    const opened=await page.evaluate(()=>{const els=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim());});if(!els.length)return false;els[0].click();return true;});
+    if(!opened)throw new Error('step=open-login-modal: top Log In button not found');
+    await new Promise(r=>setTimeout(r,700));
+    await closeTour();
+    await page.waitForFunction(()=>document.querySelectorAll('input[placeholder*="email" i],input[type="email"]').length>0&&document.querySelectorAll('input[type="password"]').length>0,{timeout:20000}).catch(()=>{throw new Error('step=wait-login-modal: modal Email/Password not found');});
+    const filled=await fillModal();
+    const state=await modalState();
+    const searchBarHasEmail=Boolean(state.searchBarHasEmail);
+    const referrerShown=state.referrerShown||'';
+    const modalEmailMatched=Boolean(state.found&&state.emailValue===email);
+    const modalPasswordFilled=Boolean(state.found&&state.passwordLength>0);
+    console.log('[login] tourDismissed='+tourDismissed+' referrerShown='+JSON.stringify(referrerShown));
+    console.log('[login] modalEmailMatched='+modalEmailMatched+' modalPasswordFilled='+modalPasswordFilled+' searchBarHasEmail='+searchBarHasEmail);
+    await shot('01-login-filled.png');
+    if(!modalEmailMatched)throw new Error('step=verify-modal-email: modal Email does not match requested email');
+    if(!modalPasswordFilled)throw new Error('step=verify-modal-password: modal Password is empty');
+    if(searchBarHasEmail)throw new Error('step=verify-search-bar: search bar unexpectedly contains @duck.com');
+
+    let human=null;
+    const deadline=Date.now()+15000;
+    while(Date.now()<deadline){human=await locateHumanCheckbox(page);if(human.found)break;await new Promise(r=>setTimeout(r,400));}
+    captchaAppeared=Boolean(human&&human.found);
+    console.log('[login] captchaAppeared='+captchaAppeared);
+    if(!captchaAppeared)throw new Error('step=wait-human-checkbox: I am human did not appear inside Log In modal within 15s');
+    const hp=human.checkboxCandidate?human.checkboxCandidate.center:human.fallbackClick;
+    await page.mouse.click(hp.x,hp.y);
+    await new Promise(r=>setTimeout(r,1200));
+    for(let attempt=1;attempt<=3&&!captchaSolved;attempt++){
+      try{const has=await page.evaluate(()=>/Slide to complete the puzzle/i.test(document.body?document.body.innerText:''));if(has){await waitAndSolveCaptcha(page);}captchaSolved=!(await page.evaluate(()=>/Slide to complete the puzzle/i.test(document.body?document.body.innerText:'')));}catch(e){console.log('[login] captcha attempt='+attempt+' failed: '+e.message);await new Promise(r=>setTimeout(r,600));}
     }
-    modalSubmitEnabledAfterCaptcha = !!submit;
-    console.log('[login] modalSubmitEnabledAfterCaptcha=' + modalSubmitEnabledAfterCaptcha);
-    await shot('02-login-after-captcha.png');
-    if (!submit) throw new Error('step=wait-login-enabled: modal Log In remained disabled after 15s');
+    console.log('[login] captchaSolved='+captchaSolved);
+    if(!captchaSolved)throw new Error('step=solve-login-captcha: Tencent slider not solved after 3 attempts');
 
-    const loginResponses = [];
-    const onResponse = async (resp) => {
-      if (!/\/auth\/login(?:\?|$)/i.test(resp.url())) return;
-      let body=''; try { body=(await resp.text()).slice(0,250); } catch {}
-      loginResponses.push({ status:resp.status(),url:resp.url(),body });
-    };
-    page.on('response', onResponse);
-    try {
-      const respPromise = page.waitForResponse((r) => /\/auth\/login(?:\?|$)/i.test(r.url()), { timeout:30000 });
-      const clicked = await page.evaluate(() => {
-        const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); return r.width>0&&r.height>0&&getComputedStyle(e).display!=='none'; };
-        const inputs=[...document.querySelectorAll('input')].filter((e)=>visible(e)&&e.type!=='hidden');
-        const pass=inputs.find((e)=>e.type==='password')||inputs[1];
-        let root=pass||document.body, buttons=[];
-        for(let i=0;i<10&&root;i++,root=root.parentElement){
-          buttons=[...root.querySelectorAll('button,[role="button"],a')].filter((e)=>visible(e)&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
-          if(buttons.length) break;
-        }
-        const el=buttons[buttons.length-1]; if(!el) return false; el.click(); return true;
-      });
-      if (!clicked) throw new Error('step=click-login: modal Log In button not found');
-      const resp = await respPromise;
-      let text=''; try { text=await resp.text(); } catch {}
-      let json=null; try { json=JSON.parse(text); } catch {}
-      const status=resp.status();
-      console.log('[login] response status=' + status + (status >= 300 ? ' body=' + text.slice(0,250) : ''));
-      await shot('03-after-login.png');
-      if (status!==200 && status!==201) throw new Error('browser login HTTP '+status+': '+text.slice(0,250));
-      const token=json&&json.user&&json.user.token;
-      const teamId=json&&json.user&&json.user.teams&&((json.user.teams[0]&&(json.user.teams[0].teamId||(json.user.teams[0].team&&json.user.teams[0].team.uuid))));
-      if(!token||!teamId) throw new Error('browser login response missing token/team');
-      const keyResult=await page.evaluate(async ({teamId,token}) => {
-        const resp=await fetch('https://api.1min.ai/api/teams/'+encodeURIComponent(teamId)+'/keys',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Auth-Token':'Bearer '+token},body:'{}'});
-        return {status:resp.status,text:(await resp.text()).slice(0,500)};
-      },{teamId,token});
-      console.log('[login] key request status='+keyResult.status);
-      let keyJson=null; try{keyJson=JSON.parse(keyResult.text);}catch{}
-      const keyObj=keyJson&&keyJson.apiKey;
-      const key=typeof keyObj==='string'?keyObj:(keyObj&&(keyObj.key||keyObj.apiKey));
-      if(!key) throw new Error('browser key HTTP '+keyResult.status+': '+keyResult.text.slice(0,250));
-      return {key,teamId,loginStatus:status,keyStatus:keyResult.status};
-    } finally { page.off('response',onResponse); }
-  } catch (err) {
-    console.log('[login] captchaAppeared=' + captchaAppeared + ' captchaSolved=' + captchaSolved + ' modalSubmitEnabledAfterCaptcha=' + modalSubmitEnabledAfterCaptcha);
-    try { await shot('01-login-filled.png'); await shot('02-login-after-captcha.png'); await shot('03-after-login.png', true); } catch {}
+    let submit=null;
+    const enabledDeadline=Date.now()+15000;
+    while(Date.now()<enabledDeadline){const st=await modalState();if(st.found&&st.buttonCount>0&&!st.buttonDisabled){submit=st;break;}await new Promise(r=>setTimeout(r,400));}
+    modalSubmitEnabledAfterCaptcha=Boolean(submit);
+    console.log('[login] modalSubmitEnabledAfterCaptcha='+modalSubmitEnabledAfterCaptcha);
+    await shot('02-login-after-captcha.png');
+    if(!submit)throw new Error('step=wait-login-enabled: modal Log In remained disabled after 15s');
+
+    const onResponse=async(resp)=>{if(!/\/auth\/login(?:\?|$)/i.test(resp.url()))return;let body='';try{body=(await resp.text()).slice(0,250);}catch{}console.log('[login] response status='+resp.status()+(resp.status()>=300?' body='+body:''));};
+    page.on('response',onResponse);
+    try{
+      const respPromise=page.waitForResponse(r=>/\/auth\/login(?:\?|$)/i.test(r.url()),{timeout:30000});
+      const clicked=await page.evaluate(()=>{const visible=e=>{if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).display!=='none';};const emails=[...document.querySelectorAll('input[placeholder*="email" i],input[type="email"]')].filter(visible);const passes=[...document.querySelectorAll('input[type="password"]')].filter(visible);let root=null;for(const ei of emails)for(const pi of passes){let n=ei;for(let d=0;n&&d<10;d++,n=n.parentElement){const t=(n.innerText||'').replace(/\s+/g,' ');if(n.contains(pi)&&/Forgot your password|Create an account/i.test(t)){root=n;break;}}if(root)break;}if(!root)return false;const el=[...root.querySelectorAll('button,[role="button"],a')].filter(e=>visible(e)&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim())).pop();if(!el||el.disabled)return false;el.click();return true;});
+      if(!clicked)throw new Error('step=click-login: enabled modal Log In button not found');
+      const resp=await respPromise;let text='';try{text=await resp.text();}catch{}let json=null;try{json=JSON.parse(text);}catch{}const status=resp.status();console.log('[login] response status='+status+(status>=300?' body='+text.slice(0,250):''));await shot('03-after-login.png');if(status!==200&&status!==201)throw new Error('browser login HTTP '+status+': '+text.slice(0,250));
+      const token=json&&json.user&&json.user.token;const teamId=json&&json.user&&json.user.teams&&((json.user.teams[0]&&(json.user.teams[0].teamId||(json.user.teams[0].team&&json.user.teams[0].team.uuid))));if(!token||!teamId)throw new Error('browser login response missing token/team');
+      const keyResult=await page.evaluate(async({teamId,token})=>{const resp=await fetch('https://api.1min.ai/api/teams/'+encodeURIComponent(teamId)+'/keys',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Auth-Token':'Bearer '+token},body:'{}'});return{status:resp.status,text:(await resp.text()).slice(0,500)};},{teamId,token});
+      console.log('[login] key request status='+keyResult.status);let keyJson=null;try{keyJson=JSON.parse(keyResult.text);}catch{}const keyObj=keyJson&&keyJson.apiKey;const key=typeof keyObj==='string'?keyObj:(keyObj&&(keyObj.key||keyObj.apiKey));if(!key)throw new Error('browser key HTTP '+keyResult.status+': '+keyResult.text.slice(0,250));return{key,teamId,loginStatus:status,keyStatus:keyResult.status};
+    }finally{page.off('response',onResponse);}
+  }catch(err){
+    console.log('[login] tourDismissed='+tourDismissed+' captchaAppeared='+captchaAppeared+' captchaSolved='+captchaSolved+' modalSubmitEnabledAfterCaptcha='+modalSubmitEnabledAfterCaptcha);
+    try{await shot('01-login-filled.png');await shot('02-login-after-captcha.png');await shot('03-after-login.png',true);}catch{}
     throw err;
-  } finally { await browser.close(); }
+  }finally{await browser.close();}
 }
 
 module.exports = { browserSignup, browserLoginAndMint, SIGNUP_URL, REFERRER_ID };
