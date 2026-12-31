@@ -53,6 +53,8 @@ jobs:
             debug-fail.png
             debug-after-click.png
             debug-after-captcha.png
+            ddg-debug.png
+            debug-duck-captcha.png
           if-no-files-found: ignore
 
   merge:
