@@ -134,7 +134,7 @@ class DropMailClient {
 
   async getMessages(sessionId) {
     const data = await this.graphql(
-      'query SessionMessages($id: ID!) { session(id: $id) { id addresses { address } mails { id fromAddr toAddr subject text html receivedAt } } }',
+      'query SessionMessages($id: ID!) { session(id: $id) { id addresses { address } mails { id rawSize fromAddr toAddr headerSubject text html } } }',
       { id: sessionId }
     );
     const session = data.session;

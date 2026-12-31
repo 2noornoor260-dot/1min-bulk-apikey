@@ -83,6 +83,7 @@ async function legacyDuckAddress({ avoid = '' } = {}) {
 }
 
 async function poll1minPassword(mailClient, session, targetAddresses, startedAt) {
+  if (!session) throw new Error('DropMail session unavailable; cannot poll 1min.ai activation mail');
   const result = await mailClient.poll(session.id, {
     timeoutMs: 180000,
     startedAt,
@@ -97,8 +98,8 @@ async function poll1minPassword(mailClient, session, targetAddresses, startedAt)
   return result.code;
 }
 
-async function createOrReuseDuckAddress(mailClient, session, usedPrivateAddresses) {
-  if (DDG_TOKEN) {
+async function createOrReuseDuckAddress(mailClient, session, usedPrivateAddresses, { allowLegacyFallback = false } = {}) {
+  if (allowLegacyFallback && DDG_TOKEN) {
     const email = await legacyDuckAddress({ avoid: [...usedPrivateAddresses][0] || '' });
     if (usedPrivateAddresses.has(email)) throw new Error('DuckDuckGo legacy address was already used');
     usedPrivateAddresses.add(email);
@@ -114,10 +115,10 @@ async function createOrReuseDuckAddress(mailClient, session, usedPrivateAddresse
   return { email: account.privateAddress, source: 'DropMail + new DDG account', accessTokenCaptured: account.accessTokenCaptured };
 }
 
-async function create1minAccount({ mailClient, session, usedPrivateAddresses, index }) {
+async function create1minAccount({ mailClient, session, usedPrivateAddresses, index, allowLegacyFallback = false }) {
   if (!BROWSER) throw new Error('Test flow requires --browser to preserve the Tencent Sign Up/Log In checks');
   const signupStartedAt = Date.now();
-  const ddg = await createOrReuseDuckAddress(mailClient, session, usedPrivateAddresses);
+  const ddg = await createOrReuseDuckAddress(mailClient, session, usedPrivateAddresses, { allowLegacyFallback });
   const email = ddg.email;
   const userName = randName();
   const teamName = randName();
@@ -172,8 +173,17 @@ async function main() {
   if (!BROWSER) throw new Error('Run the Test diagnostic with --browser');
 
   const mailClient = new DropMailClient(DROPMAIL_TOKEN);
-  const session = await mailClient.introduceSession();
-  console.log('[config] dropMailSessionReady=true addressDomain=' + session.address.split('@').pop() + ' hasDdgFallback=' + Boolean(DDG_TOKEN));
+  let session = null;
+  let allowLegacyFallback = false;
+  try {
+    session = await mailClient.introduceSession();
+  } catch (error) {
+    if (!DDG_TOKEN) throw error;
+    allowLegacyFallback = true;
+    console.error('[dropmail] introduceSession failed; DDG_TOKEN fallback allowed for this run only');
+  }
+  if (!session && !allowLegacyFallback) throw new Error('DropMail session unavailable');
+  console.log('[config] dropMailSessionReady=' + Boolean(session) + ' addressDomain=' + (session ? session.address.split('@').pop() : 'unavailable') + ' hasDdgFallback=' + Boolean(allowLegacyFallback));
   console.log('minting ' + COUNT + ' account(s) — mode: browser, mail: DropMail GraphQL, max-parallel=1');
 
   const accounts = loadAccounts();
@@ -181,7 +191,7 @@ async function main() {
   let made = 0;
   for (let i = 0; i < COUNT; i++) {
     try {
-      const account = await create1minAccount({ mailClient, session, usedPrivateAddresses, index: i });
+      const account = await create1minAccount({ mailClient, session, usedPrivateAddresses, index: i, allowLegacyFallback });
       appendKey(account.key);
       accounts.push({ email: account.email, teamId: account.teamId, box: account.box, status: 'ok', at: new Date().toISOString() });
       made++;
