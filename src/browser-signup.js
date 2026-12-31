@@ -1571,110 +1571,171 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled', '--window-size=1280,900', '--hide-scrollbars', '--mute-audio', '--no-first-run'],
   });
   let page;
+  let captchaAppeared = false;
+  let captchaSolved = false;
+  let modalSubmitEnabledAfterCaptcha = false;
+  const shot = async (name, fullPage = false) => { try { await page.screenshot({ path: name, fullPage }); } catch {} };
+  const loginModalState = async () => page.evaluate(() => {
+    const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
+    const inputs = [...document.querySelectorAll('input')].filter((e) => visible(e) && e.type !== 'hidden');
+    const pass = inputs.find((e) => e.type === 'password') || inputs.find((e) => /pass/i.test((e.placeholder||'')+' '+(e.name||'')));
+    let root = pass || inputs[0] || document.body;
+    for (let i=0; i<10 && root.parentElement; i++) {
+      const buttons = [...root.querySelectorAll('button,[role="button"],a')].filter((e) => visible(e) && /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+      if (buttons.length) return { root, buttons };
+      root = root.parentElement;
+    }
+    const buttons = [...document.querySelectorAll('button,[role="button"],a')].filter((e) => visible(e) && /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+    return { root: document.body, buttons };
+  });
+  const modalInfo = async () => page.evaluate(() => {
+    const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
+    const inputs = [...document.querySelectorAll('input')].filter((e) => visible(e) && e.type !== 'hidden');
+    const emailInput = inputs.find((e) => e.type === 'email' || /email|user|login/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||''))) || inputs[0];
+    const passInput = inputs.find((e) => e.type === 'password' || /pass/i.test((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||''))) || inputs[1];
+    const valueOf = (e) => e ? String(e.value || '') : '';
+    return { emailFound: !!emailInput, passwordFound: !!passInput, emailFilled: !!valueOf(emailInput), passwordFilled: !!valueOf(passInput), inputCount: inputs.length };
+  });
   try {
     page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 900 });
     await page.goto('https://app.1min.ai/', { waitUntil: 'networkidle2', timeout: timeoutMs });
     const opened = await page.evaluate(() => {
       const els = [...document.querySelectorAll('button,a,[role="button"]')].filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && /^log\s*in$/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim());
+        const r=e.getBoundingClientRect();
+        return r.width>0&&r.height>0&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim());
       });
       if (!els.length) return false;
-      els[0].click();
-      return true;
+      els[0].click(); return true;
     });
-    if (!opened) throw new Error('top Log In button not found');
-    await page.waitForFunction(() => document.querySelectorAll('input').length >= 2, { timeout: 20000 });
+    if (!opened) throw new Error('step=open-login-modal: top Log In button not found');
+    await page.waitForFunction(() => {
+      const text = document.body ? document.body.innerText : '';
+      return document.querySelectorAll('input').length >= 2 && /Forgot your password|Create an account/i.test(text);
+    }, { timeout: 20000 }).catch(() => { throw new Error('step=wait-login-modal: email/password modal not found'); });
+
     const filled = await page.evaluate((mail, pw) => {
-      const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
-      const inputs = [...modal.querySelectorAll('input')].filter((i) => i.offsetParent && i.type !== 'hidden');
-      const label = (i) => ((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || '')).toLowerCase();
-      const emailInput = inputs.find((i) => i.type === 'email' || /email|user|login/.test(label(i))) || inputs[0];
-      const passInput = inputs.find((i) => i.type === 'password' || /pass/.test(label(i))) || inputs[1];
+      const inputs = [...document.querySelectorAll('input')].filter((e) => e.offsetParent && e.type !== 'hidden');
+      const label = (e) => ((e.placeholder||'')+' '+(e.name||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
+      const emailInput = inputs.find((e) => e.type==='email' || /email|user|login/.test(label(e))) || inputs[0];
+      const passInput = inputs.find((e) => e.type==='password' || /pass/.test(label(e))) || inputs[1];
       const set = (el, value) => {
         if (!el) return;
-        const proto = HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+        el.dispatchEvent(new Event('change',{bubbles:true}));
       };
       set(emailInput, mail); set(passInput, pw);
-      return { modalFound: modal !== document.body, inputCount: inputs.length, emailFound: !!emailInput, passwordFound: !!passInput };
+      if (passInput) { passInput.focus(); passInput.blur(); }
+      return { emailFound:!!emailInput, passwordFound:!!passInput, inputCount:inputs.length, emailFilled:!!(emailInput&&emailInput.value), passwordFilled:!!(passInput&&passInput.value) };
     }, email, password);
-    console.log('[login] form:', JSON.stringify(filled));
-    try { await page.screenshot({ path: 'debug-login-modal.png' }); } catch {}
-    if (!filled.emailFound || !filled.passwordFound) throw new Error('login email/password fields not found');
+    await page.keyboard.press('Tab').catch(() => {});
+    const verified = await modalInfo();
+    console.log('[login] form:', JSON.stringify({ ...filled, emailFilled: verified.emailFilled, passwordFilled: verified.passwordFilled }));
+    await shot('01-login-filled.png');
+    if (!verified.emailFilled || !verified.passwordFilled) throw new Error('step=fill-login: one or both fields remained empty');
 
-    let human = await locateHumanCheckbox(page);
-    if (human.found) {
-      const p = human.checkboxCandidate ? human.checkboxCandidate.center : human.fallbackClick;
-      await page.mouse.click(p.x, p.y);
-      await new Promise((r) => setTimeout(r, 2500));
+    let human = null;
+    const humanDeadline = Date.now() + 15000;
+    while (Date.now() < humanDeadline) {
+      human = await locateHumanCheckbox(page);
+      if (human.found) break;
+      await new Promise((r) => setTimeout(r, 400));
     }
-    const hasSlide = await page.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''));
-    if (hasSlide) await waitAndSolveCaptcha(page);
-    try { await page.screenshot({ path: 'debug-login-after-captcha.png' }); } catch {}
+    captchaAppeared = !!(human && human.found);
+    console.log('[login] captchaAppeared=' + captchaAppeared);
+    if (!captchaAppeared) throw new Error('step=wait-human-checkbox: I am human did not appear within 15s');
+    const hp = human.checkboxCandidate ? human.checkboxCandidate.center : human.fallbackClick;
+    await page.mouse.click(hp.x, hp.y);
+    await new Promise((r) => setTimeout(r, 1200));
+
+    let solved = false;
+    for (let attempt = 1; attempt <= 3 && !solved; attempt++) {
+      const hasSlide = await page.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''));
+      if (!hasSlide) { solved = true; break; }
+      try {
+        await waitAndSolveCaptcha(page);
+        solved = !(await page.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : '')));
+      } catch (e) {
+        console.log('[login] captcha attempt=' + attempt + ' failed: ' + e.message);
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    captchaSolved = solved;
+    console.log('[login] captchaSolved=' + captchaSolved);
+    if (!captchaSolved) throw new Error('step=solve-login-captcha: Tencent slider not solved after 3 attempts');
+
+    const enabledDeadline = Date.now() + 15000;
+    let submit = null;
+    while (Date.now() < enabledDeadline) {
+      const state = await page.evaluate(() => {
+        const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
+        const inputs = [...document.querySelectorAll('input')].filter((e) => visible(e) && e.type !== 'hidden');
+        const pass = inputs.find((e) => e.type === 'password') || inputs[1];
+        let root = pass || document.body;
+        let buttons = [];
+        for (let i=0; i<10 && root; i++, root=root.parentElement) {
+          buttons = [...root.querySelectorAll('button,[role="button"],a')].filter((e) => visible(e) && /^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+          if (buttons.length) break;
+        }
+        const el = buttons[buttons.length-1];
+        return el ? { found:true, disabled:!!el.disabled, tag:el.tagName, text:(el.innerText||el.textContent||'').trim() } : { found:false };
+      });
+      if (state.found && !state.disabled) { submit = state; break; }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    modalSubmitEnabledAfterCaptcha = !!submit;
+    console.log('[login] modalSubmitEnabledAfterCaptcha=' + modalSubmitEnabledAfterCaptcha);
+    await shot('02-login-after-captcha.png');
+    if (!submit) throw new Error('step=wait-login-enabled: modal Log In remained disabled after 15s');
 
     const loginResponses = [];
     const onResponse = async (resp) => {
       if (!/\/auth\/login(?:\?|$)/i.test(resp.url())) return;
-      let body = '';
-      try { body = (await resp.text()).slice(0, 250); } catch {}
-      loginResponses.push({ status: resp.status(), url: resp.url(), body });
-      console.log('[login] response status=' + resp.status() + (resp.status() >= 300 ? ' body=' + body : ''));
+      let body=''; try { body=(await resp.text()).slice(0,250); } catch {}
+      loginResponses.push({ status:resp.status(),url:resp.url(),body });
     };
     page.on('response', onResponse);
     try {
-      const respPromise = page.waitForResponse((r) => /\/auth\/login(?:\?|$)/i.test(r.url()), { timeout: 30000 });
-      const button = await page.evaluate(() => {
-        const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
-        const candidates = [...modal.querySelectorAll('button,[role="button"],a')].filter((e) => {
-          const r = e.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && /^log\s*in$/i.test((e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim());
-        });
-        const el = candidates[candidates.length - 1];
-        if (!el) return { clicked: false, count: 0 };
-        el.click();
-        return { clicked: true, count: candidates.length, tag: el.tagName };
+      const respPromise = page.waitForResponse((r) => /\/auth\/login(?:\?|$)/i.test(r.url()), { timeout:30000 });
+      const clicked = await page.evaluate(() => {
+        const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); return r.width>0&&r.height>0&&getComputedStyle(e).display!=='none'; };
+        const inputs=[...document.querySelectorAll('input')].filter((e)=>visible(e)&&e.type!=='hidden');
+        const pass=inputs.find((e)=>e.type==='password')||inputs[1];
+        let root=pass||document.body, buttons=[];
+        for(let i=0;i<10&&root;i++,root=root.parentElement){
+          buttons=[...root.querySelectorAll('button,[role="button"],a')].filter((e)=>visible(e)&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+          if(buttons.length) break;
+        }
+        const el=buttons[buttons.length-1]; if(!el) return false; el.click(); return true;
       });
-      console.log('[login] modal button candidates=' + (button.count || 0));
-      if (!button.clicked) throw new Error('modal Log In button not found');
+      if (!clicked) throw new Error('step=click-login: modal Log In button not found');
       const resp = await respPromise;
-      let text = '';
-      try { text = await resp.text(); } catch {}
-      let json = null; try { json = JSON.parse(text); } catch {}
-      const status = resp.status();
-      console.log('[login] response status=' + status + (status >= 300 ? ' body=' + text.slice(0, 250) : ''));
-      if (status !== 200 && status !== 201) throw new Error('browser login HTTP ' + status + ': ' + text.slice(0, 250));
-      await new Promise((r) => setTimeout(r, 3000));
-      try { await page.screenshot({ path: 'debug-after-login.png' }); } catch {}
-      const token = json && json.user && json.user.token;
-      const teamId = json && json.user && json.user.teams && ((json.user.teams[0] && (json.user.teams[0].teamId || (json.user.teams[0].team && json.user.teams[0].team.uuid))));
-      if (!token || !teamId) throw new Error('browser login response missing token/team');
-      const keyResult = await page.evaluate(async ({ teamId, token }) => {
-        const resp = await fetch('https://api.1min.ai/api/teams/' + encodeURIComponent(teamId) + '/keys', {
-          method: 'POST', credentials: 'include',
-          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': 'Bearer ' + token },
-          body: '{}',
-        });
-        return { status: resp.status, text: (await resp.text()).slice(0, 500) };
-      }, { teamId, token });
-      console.log('[login] key request status=' + keyResult.status);
-      let keyJson = null; try { keyJson = JSON.parse(keyResult.text); } catch {}
-      const keyObj = keyJson && keyJson.apiKey;
-      const key = typeof keyObj === 'string' ? keyObj : (keyObj && (keyObj.key || keyObj.apiKey));
-      if (!key) throw new Error('browser key HTTP ' + keyResult.status + ': ' + keyResult.text.slice(0, 250));
-      return { key, teamId, loginStatus: status, keyStatus: keyResult.status };
-    } finally {
-      page.off('response', onResponse);
-    }
+      let text=''; try { text=await resp.text(); } catch {}
+      let json=null; try { json=JSON.parse(text); } catch {}
+      const status=resp.status();
+      console.log('[login] response status=' + status + (status >= 300 ? ' body=' + text.slice(0,250) : ''));
+      await shot('03-after-login.png');
+      if (status!==200 && status!==201) throw new Error('browser login HTTP '+status+': '+text.slice(0,250));
+      const token=json&&json.user&&json.user.token;
+      const teamId=json&&json.user&&json.user.teams&&((json.user.teams[0]&&(json.user.teams[0].teamId||(json.user.teams[0].team&&json.user.teams[0].team.uuid))));
+      if(!token||!teamId) throw new Error('browser login response missing token/team');
+      const keyResult=await page.evaluate(async ({teamId,token}) => {
+        const resp=await fetch('https://api.1min.ai/api/teams/'+encodeURIComponent(teamId)+'/keys',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-Auth-Token':'Bearer '+token},body:'{}'});
+        return {status:resp.status,text:(await resp.text()).slice(0,500)};
+      },{teamId,token});
+      console.log('[login] key request status='+keyResult.status);
+      let keyJson=null; try{keyJson=JSON.parse(keyResult.text);}catch{}
+      const keyObj=keyJson&&keyJson.apiKey;
+      const key=typeof keyObj==='string'?keyObj:(keyObj&&(keyObj.key||keyObj.apiKey));
+      if(!key) throw new Error('browser key HTTP '+keyResult.status+': '+keyResult.text.slice(0,250));
+      return {key,teamId,loginStatus:status,keyStatus:keyResult.status};
+    } finally { page.off('response',onResponse); }
   } catch (err) {
-    try { if (page) await page.screenshot({ path: 'debug-after-login.png', fullPage: true }); } catch {}
+    console.log('[login] captchaAppeared=' + captchaAppeared + ' captchaSolved=' + captchaSolved + ' modalSubmitEnabledAfterCaptcha=' + modalSubmitEnabledAfterCaptcha);
+    try { await shot('01-login-filled.png'); await shot('02-login-after-captcha.png'); await shot('03-after-login.png', true); } catch {}
     throw err;
-  } finally {
-    await browser.close();
-  }
+  } finally { await browser.close(); }
 }
 
 module.exports = { browserSignup, browserLoginAndMint, SIGNUP_URL, REFERRER_ID };
