@@ -1045,6 +1045,68 @@ async function logDuckPage(page, screenshotPath = 'ddg-debug.png') {
   return info;
 }
 
+async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, browser) {
+  const startedAt = Date.now();
+  console.log('[duck] opening DuckDuckGo Email Protection');
+  await page.goto('https://duckduckgo.com/email', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await new Promise((r) => setTimeout(r, 1500));
+  await logDuckPage(page, 'ddg-before-click.png');
+  await rejectUnexpectedDuckCaptcha(page, timeoutMs);
+  const before = await debugDuckTabs(browser, 'before-click');
+  const clicked = await clickDuckExistingDetailed(page);
+  console.log('[duck] clicked existing-address=' + Boolean(clicked) + ' details=' + JSON.stringify(clicked));
+  const deadline = Date.now() + 20000;
+  let active = page;
+  while (Date.now() < deadline) {
+    const pages = await browser.pages();
+    const candidate = pages.find((p) => /duckduckgo\.com\/email/i.test(p.url())) || pages[0] || page;
+    active = candidate;
+    const state = await inspectDuckInputs(active);
+    if (state.inputs.length || /passphrase|duck address|continue/i.test(state.body)) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  await debugDuckTabs(browser, 'after-click');
+  for (const p of await browser.pages()) {
+    try { await p.screenshot({ path: p === active ? 'ddg-after-click.png' : 'ddg-after-click-tab-' + (await browser.pages()).indexOf(p) + '.png' }); } catch {}
+  }
+  const info = await inspectDuckInputs(active);
+  console.log('[duck] after-click active url=' + info.url + ' title=' + JSON.stringify(info.title));
+  console.log('[duck] after-click body.first500=' + JSON.stringify(info.body));
+  console.log('[duck] after-click inputs=' + JSON.stringify(info.inputs));
+  if (!info.inputs.length && !/passphrase|duck address|continue/i.test(info.body)) {
+    console.log('[duck] no login input after 20s; opening direct login path in same context');
+    await active.goto('https://duckduckgo.com/email/login', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await new Promise((r) => setTimeout(r, 2000));
+    await logDuckPage(active, 'ddg-after-login-path.png');
+    await debugDuckTabs(browser, 'after-login-path');
+  }
+  const inputReady = await setDuckAddress(active, 'uniqemailbatot');
+  if (!inputReady) throw new Error('DuckDuckGo address field not found');
+  if (!await clickDuckText(active, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
+  await rejectUnexpectedDuckCaptcha(active, timeoutMs);
+  console.log('[duck] requested passphrase for uniqemailbatot');
+  const mail = await waitForDuckLoginMail(gasMailUrl, gasMailToken, startedAt, Math.min(timeoutMs, 180000));
+  if (mail.passphrase) {
+    if (!await setDuckAddress(active, mail.passphrase)) throw new Error('DuckDuckGo passphrase field not found');
+    if (!await clickDuckText(active, /^Sign In$/i)) throw new Error('DuckDuckGo Sign In button not found');
+    console.log('[duck] signed in with one-time passphrase');
+  } else if (mail.loginUrl) {
+    await active.goto(mail.loginUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    console.log('[duck] signed in with login link');
+  } else {
+    throw new Error('DuckDuckGo mail had neither passphrase nor login link');
+  }
+  await active.waitForFunction(() => /Autofill enabled in this browser|@duck\.com/i.test(document.body ? document.body.innerText : ''), { timeout: 30000 });
+  return true;
+}
+
+tle));
+    console.log('[duck] ' + label + ' tab[' + i + '] body.first500=' + JSON.stringify(info.body));
+    console.log('[duck] ' + label + ' tab[' + i + '] inputs=' + JSON.stringify(info.inputs));
+  }
+  return pages;
+}
+
 async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
   const startedAt = Date.now();
   console.log('[duck] opening DuckDuckGo Email Protection');
@@ -1157,8 +1219,12 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
     console.log('[duck] extensionLoaded=' + extensionLoaded);
     if (!extensionLoaded) throw new Error('DuckDuckGo extension target was not loaded');
     console.log('[config] hasGasUrl=' + Boolean(gasMailUrl) + ' hasGasToken=' + Boolean(gasMailToken));
+    page.on('console', (msg) => { if (msg.type() === 'error') console.log('[duck] console.error=' + msg.text()); });
+    page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
+    page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
+    page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
     await page.setViewport({ width: 1280, height: 900 });
-    await ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs);
+    await ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, browser);
     console.log('[step] navigating');
     await page.goto(SIGNUP_URL, { waitUntil: 'networkidle2', timeout: timeoutMs });
 
