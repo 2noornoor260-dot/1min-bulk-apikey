@@ -63,6 +63,9 @@ jobs:
             keys.txt
             accounts.json
             debug-fail.png
+            01-login-filled.png
+            02-login-after-captcha.png
+            03-after-login.png
             debug-after-click.png
             debug-after-captcha.png
             ddg-debug.png
