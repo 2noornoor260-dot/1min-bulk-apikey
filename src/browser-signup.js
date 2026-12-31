@@ -1045,30 +1045,83 @@ async function logDuckPage(page, screenshotPath = 'ddg-debug.png') {
   return info;
 }
 
+async function inspectDuckInputs(page) {
+  const result = { url: page.url(), title: '', body: '', frames: [], inputs: [] };
+  try { result.title = await page.title(); result.body = await page.evaluate(() => (document.body ? document.body.innerText : '').slice(0, 500)); } catch {}
+  for (const frame of page.frames()) {
+    const data = await frame.evaluate(() => {
+      const roots = [];
+      const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
+      visit(document);
+      const inputs = roots.flatMap((root) => [...root.querySelectorAll('input,textarea')]).map((el) => ({
+        type: el.type || el.tagName.toLowerCase(), name: el.name || '', id: el.id || '',
+        placeholder: el.placeholder || '', ariaLabel: el.getAttribute('aria-label') || '',
+        outerHTML: (el.outerHTML || '').slice(0, 800),
+      }));
+      return { url: location.href, inputs, body: (document.body ? document.body.innerText : '').slice(0, 500) };
+    }).catch((error) => ({ url: frame.url(), inputs: [], body: '[frame error] ' + error.message }));
+    result.frames.push(data);
+    result.inputs.push(...data.inputs.map((input) => ({ ...input, frameUrl: data.url })));
+  }
+  return result;
+}
+
+async function clickDuckExistingDetailed(page) {
+  for (const frame of page.frames()) {
+    const info = await frame.evaluate(() => {
+      const rx = /I\s+Already\s+Have\s+a\s+Duck\s+Address/i;
+      const roots = [];
+      const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
+      visit(document);
+      const els = roots.flatMap((root) => [...root.querySelectorAll('button,a,[role="button"],label,div,span')]);
+      const el = els.find((node) => {
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim());
+      });
+      if (!el) return null;
+      const info = { tagName: el.tagName, href: el.href || '', outerHTML: (el.outerHTML || '').slice(0, 1500) };
+      el.click();
+      return info;
+    }).catch(() => null);
+    if (info) return { ...info, frameUrl: frame.url() };
+  }
+  return null;
+}
+
+async function debugDuckTabs(browser, label) {
+  const pages = await browser.pages();
+  console.log('[duck] ' + label + ' tabCount=' + pages.length);
+  for (let i = 0; i < pages.length; i++) {
+    const info = await inspectDuckInputs(pages[i]);
+    console.log('[duck] ' + label + ' tab[' + i + '] url=' + info.url + ' title=' + JSON.stringify(info.title));
+    console.log('[duck] ' + label + ' tab[' + i + '] body.first500=' + JSON.stringify(info.body));
+    console.log('[duck] ' + label + ' tab[' + i + '] inputs=' + JSON.stringify(info.inputs));
+  }
+  return pages;
+}
+
 async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, browser) {
   const startedAt = Date.now();
-  console.log('[duck] opening DuckDuckGo Email Protection');
   await page.goto('https://duckduckgo.com/email', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await new Promise((r) => setTimeout(r, 1500));
   await logDuckPage(page, 'ddg-before-click.png');
   await rejectUnexpectedDuckCaptcha(page, timeoutMs);
-  const before = await debugDuckTabs(browser, 'before-click');
   const clicked = await clickDuckExistingDetailed(page);
   console.log('[duck] clicked existing-address=' + Boolean(clicked) + ' details=' + JSON.stringify(clicked));
   const deadline = Date.now() + 20000;
   let active = page;
   while (Date.now() < deadline) {
     const pages = await browser.pages();
-    const candidate = pages.find((p) => /duckduckgo\.com\/email/i.test(p.url())) || pages[0] || page;
-    active = candidate;
+    active = pages.find((p) => /duckduckgo\.com\/email/i.test(p.url())) || pages[0] || page;
     const state = await inspectDuckInputs(active);
     if (state.inputs.length || /passphrase|duck address|continue/i.test(state.body)) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
   await debugDuckTabs(browser, 'after-click');
-  for (const p of await browser.pages()) {
-    try { await p.screenshot({ path: p === active ? 'ddg-after-click.png' : 'ddg-after-click-tab-' + (await browser.pages()).indexOf(p) + '.png' }); } catch {}
-  }
+  const pages = await browser.pages();
+  const index = pages.indexOf(active);
+  try { await active.screenshot({ path: 'ddg-after-click.png' }); } catch {}
+  for (let i = 0; i < pages.length; i++) if (i !== index) { try { await pages[i].screenshot({ path: 'ddg-after-click-tab-' + i + '.png' }); } catch {} }
   const info = await inspectDuckInputs(active);
   console.log('[duck] after-click active url=' + info.url + ' title=' + JSON.stringify(info.title));
   console.log('[duck] after-click body.first500=' + JSON.stringify(info.body));
@@ -1080,8 +1133,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
     await logDuckPage(active, 'ddg-after-login-path.png');
     await debugDuckTabs(browser, 'after-login-path');
   }
-  const inputReady = await setDuckAddress(active, 'uniqemailbatot');
-  if (!inputReady) throw new Error('DuckDuckGo address field not found');
+  if (!await setDuckAddress(active, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
   if (!await clickDuckText(active, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
   await rejectUnexpectedDuckCaptcha(active, timeoutMs);
   console.log('[duck] requested passphrase for uniqemailbatot');
@@ -1093,58 +1145,8 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs, brow
   } else if (mail.loginUrl) {
     await active.goto(mail.loginUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     console.log('[duck] signed in with login link');
-  } else {
-    throw new Error('DuckDuckGo mail had neither passphrase nor login link');
-  }
+  } else throw new Error('DuckDuckGo mail had neither passphrase nor login link');
   await active.waitForFunction(() => /Autofill enabled in this browser|@duck\.com/i.test(document.body ? document.body.innerText : ''), { timeout: 30000 });
-  return true;
-}
-
-tle));
-    console.log('[duck] ' + label + ' tab[' + i + '] body.first500=' + JSON.stringify(info.body));
-    console.log('[duck] ' + label + ' tab[' + i + '] inputs=' + JSON.stringify(info.inputs));
-  }
-  return pages;
-}
-
-async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
-  const startedAt = Date.now();
-  console.log('[duck] opening DuckDuckGo Email Protection');
-  await page.goto('https://duckduckgo.com/email', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await logDuckPage(page);
-  await rejectUnexpectedDuckCaptcha(page, timeoutMs);
-  const choseExisting = await clickDuckText(page, /I\s+Already\s+Have\s+a\s+Duck\s+Address/i);
-  if (!choseExisting) {
-    console.log('[duck] I Already Have a Duck Address not found; opening direct login path');
-    await page.goto('https://duckduckgo.com/email/login', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await logDuckPage(page);
-    await rejectUnexpectedDuckCaptcha(page, timeoutMs);
-    throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
-  }
-  await new Promise((r) => setTimeout(r, 1000));
-  console.log('[duck] frames after existing-address click:', JSON.stringify(page.frames().map((f) => f.url())));
-  await page.waitForFunction(() => {
-    const roots = [];
-    const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
-    visit(document);
-    return roots.some((root) => [...root.querySelectorAll('input,textarea')].some((el) => /duck address|email|address|username|passphrase|one-time/i.test((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')) || el.type === 'text'));
-  }, { timeout: 10000 }).catch(() => {});
-  if (!await setDuckAddress(page, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
-  if (!await clickDuckText(page, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
-  await rejectUnexpectedDuckCaptcha(page, timeoutMs);
-  console.log('[duck] requested passphrase for uniqemailbatot');
-  const mail = await waitForDuckLoginMail(gasMailUrl, gasMailToken, startedAt, Math.min(timeoutMs, 180000));
-  if (mail.passphrase) {
-    if (!await setDuckAddress(page, mail.passphrase)) throw new Error('DuckDuckGo passphrase field not found');
-    if (!await clickDuckText(page, /^Sign In$/i)) throw new Error('DuckDuckGo Sign In button not found');
-    console.log('[duck] signed in with one-time passphrase');
-  } else if (mail.loginUrl) {
-    await page.goto(mail.loginUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    console.log('[duck] signed in with login link');
-  } else {
-    throw new Error('DuckDuckGo mail had neither passphrase nor login link');
-  }
-  await page.waitForFunction(() => /Autofill enabled in this browser|@duck\.com/i.test(document.body ? document.body.innerText : ''), { timeout: 30000 });
   return true;
 }
 
