@@ -75,7 +75,7 @@ async function legacyDuckAddress({ avoid = '' } = {}) {
   try { json = JSON.parse(text); } catch {}
   if (!response.ok) throw new Error('DuckDuckGo legacy address HTTP ' + response.status);
   const raw = json && json.address;
-  const email = raw ? (/\\@duck\\.com$/i.test(raw) ? raw : raw + '@duck.com') : '';
+  const email = raw ? (/@duck\.com$/i.test(raw) ? raw : raw + '@duck.com') : '';
   if (!email) throw new Error('DuckDuckGo legacy address response missing address');
   if (avoid && email.toLowerCase() === avoid.toLowerCase()) throw new Error('DuckDuckGo legacy address repeated');
   console.log('[ddg] legacy DDG_TOKEN fallback selected; addressReceived=true');
@@ -88,7 +88,7 @@ async function poll1minPassword(mailClient, session, targetAddresses, startedAt)
     startedAt,
     targetAddresses: [...targetAddresses, session.address],
     matcher: ({ text }) => {
-      if (!/1min(?:\\.ai)?/i.test(text)) return null;
+      if (!/1min(?:\.ai)?/i.test(text)) return null;
       const code = sixDigitCode(text);
       return code ? { code } : null;
     },
