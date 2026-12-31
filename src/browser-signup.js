@@ -1350,7 +1350,7 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
     });
     console.log('[step] waiting inputs');
     await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 20000 });
-    await generatePrivateDuckAddress(page);
+    console.log('[duck] using direct generated address from DDG_TOKEN: ' + email);
 
     console.log('[step] filling form');
     const filledInfo = await page.evaluate((email, userName, teamName, ref) => {
