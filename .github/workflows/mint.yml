@@ -6,7 +6,7 @@ on:
     inputs:
       count:
         description: 'accounts per job (keep <= 3 per IP)'
-        default: '2'
+        default: '1'
 
 jobs:
   mint:
@@ -14,9 +14,10 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
-          - { job: 1, mail: mailtrap }
+          - { job: 1 }
     steps:
       - uses: actions/checkout@v4
 
@@ -33,8 +34,8 @@ jobs:
 
       - name: Mint accounts (headless Chrome, via referral link)
         env:
-          ONEMIN_MAILTRAP_TOKEN: ${{ secrets.MAILTRAP_TOKEN }}
-          MAIL_PROVIDER: ${{ matrix.mail }}
+          GAS_MAIL_URL: ${{ secrets.GAS_MAIL_URL }}
+          GAS_MAIL_TOKEN: ${{ secrets.GAS_MAIL_TOKEN }}
           CHROME_PATH: /usr/bin/google-chrome
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
