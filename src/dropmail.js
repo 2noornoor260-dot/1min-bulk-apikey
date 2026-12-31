@@ -127,9 +127,8 @@ class DropMailClient {
     const domain = base.slice(at + 1);
     const joiner = separator || ['.', '-', '+'][Math.floor(Math.random() * 3)];
     const candidate = local + joiner + prefix.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) + randomPart(8) + '@' + domain;
-    const created = await this.introduceAddress(session.id, candidate);
-    session.addresses = Array.from(new Set([...(session.addresses || []), created]));
-    return created;
+    session.addresses = Array.from(new Set([...(session.addresses || []), candidate]));
+    return candidate;
   }
 
   async getMessages(sessionId) {
