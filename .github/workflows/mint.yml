@@ -5,12 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       count:
-        description: 'accounts per job (keep <= 3 per IP)'
-        default: '1'
-      existing_email:
-        description: 'existing account email for login-only test'
+        description: 'Diagnostic count (must remain 1 on Test)'
         required: false
-        default: ''
+        default: '1'
 
 jobs:
   mint:
@@ -41,53 +38,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq chromium
 
-      - name: Mint accounts (headless Chromium, via referral link)
+      - name: Mint one diagnostic account
         env:
-          DDG_EXT_PATH: ${{ runner.temp }}/ddg-extension
-          GAS_MAIL_URL: ${{ secrets.GAS_MAIL_URL }}
-          GAS_MAIL_TOKEN: ${{ secrets.GAS_MAIL_TOKEN }}
+          DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
-          EXISTING_EMAIL: ${{ inputs.existing_email }}
           CHROME_PATH: /usr/bin/chromium
         run: |
+          test "${{ inputs.count }}" = "1"
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
-          xvfb-run -a node src/cli.js --count "${{ inputs.count }}" --browser --gap 8000
+          xvfb-run -a node src/cli.js --count 1 --browser --gap 8000
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: keys-${{ matrix.job }}
+          name: diagnostic-${{ matrix.job }}
           path: |
-            keys.txt
             accounts.json
             debug-fail.png
-            04-api-keys-page.png
-            05-after-create-key.png
             01-login-filled.png
             02-login-after-captcha.png
             03-after-login.png
             debug-after-click.png
             debug-after-captcha.png
             ddg-debug.png
+            ddg-after-click.png
+            ddg-after-continue.png
+            ddg-otp-after.png
             debug-duck-captcha.png
           if-no-files-found: ignore
-
-  merge:
-    needs: mint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: keys-*
-          path: all
-      - name: Merge keys
-        run: |
-          cat all/keys-*/keys.txt 2>/dev/null | sort -u > keys.txt || true
-          echo "merged $(wc -l < keys.txt) unique keys"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: keys-all
-          path: keys.txt
