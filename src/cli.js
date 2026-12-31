@@ -110,15 +110,7 @@ async function pollMailGas(box, { timeoutMs = 180000, filter }) {
 }
 
 async function signUp(exit, index) {
-  const box = MAIL_PROVIDER === 'guerrilla'
-    ? await mailboxGuerrilla()
-    : MAIL_PROVIDER === 'tempmail_lol'
-      ? await mailboxTempmailLol()
-      : MAIL_PROVIDER === 'emailnator'
-        ? await mailboxEmailnator()
-        : MAIL_PROVIDER === 'static'
-          ? await mailboxStatic()
-          : await mailbox(exit);
+  const box = await mailboxDuck();
   let email = box.email;
   const userName = randName();
   const teamName = randName();
@@ -126,19 +118,16 @@ async function signUp(exit, index) {
   let teamUuid = null;
   if (BROWSER) {
     const { browserSignup } = require('./browser-signup');
-    const r = await browserSignup({ email, userName, teamName });
+    const r = await browserSignup({ email, userName, teamName, gasMailUrl: GAS_MAIL_URL, gasMailToken: GAS_MAIL_TOKEN });
     console.log('[debug] browser signup json:', JSON.stringify(r.json || r.text).slice(0, 2500));
     if (r.status === 429) throw new Error(`signup rate-limited on this exit: ${r.text} (rotate the exit)`);
     if (r.status !== 200) throw new Error(`browser signup HTTP ${r.status}: ${r.text}`);
-    const storedEmail = r.json && r.json.user && r.json.user.email;
-    if (storedEmail && storedEmail !== email) {
-      console.log('[debug] signup normalized email:', storedEmail);
+    const storedEmail = r.email || (r.json && r.json.user && r.json.user.email);
+    if (storedEmail) {
       email = storedEmail;
-      if (MAIL_PROVIDER === 'emailnator') {
-        box.inboxId = email;
-        box.address = email;
-        box.email = email;
-      }
+      box.address = email;
+      box.email = email;
+      console.log('[mail] generated Duck address:', email);
     }
     teamUuid = r.json && (
       (r.json.teams && r.json.teams[0] && r.json.teams[0].team && r.json.teams[0].team.uuid) ||
@@ -161,15 +150,7 @@ async function signUp(exit, index) {
   if (!teamUuid) throw new Error('signup returned no team uuid');
 
   const mailFilter = (b) => /1min/i.test(b) || /password to log in|initial access/i.test(b);
-  const pw = MAIL_PROVIDER === 'guerrilla'
-    ? await pollMailGuerrilla(box, { filter: mailFilter })
-    : MAIL_PROVIDER === 'tempmail_lol'
-      ? await pollMailTempmailLol(box, { filter: mailFilter })
-      : MAIL_PROVIDER === 'emailnator'
-        ? await pollMailEmailnator(box, { filter: mailFilter })
-        : MAIL_PROVIDER === 'static'
-          ? (console.log('[mail] static provider: no mailbox polling, signup acceptance is the only signal'), { code: null, seen: [] })
-          : await pollMail(exit, box, { filter: mailFilter });
+  const pw = await pollMailGas(box, { filter: mailFilter });
   if (!pw.code) console.log('[debug] mail seen:', JSON.stringify((pw.seen || []).slice(0, 5)));
   if (!pw.code) throw new Error(`no initial-password mail in ${email}`);
   console.log(`[step] logging in as ${email} with initial password (len=${pw.code.length})`);
