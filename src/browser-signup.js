@@ -1089,8 +1089,19 @@ async function generatePrivateDuckAddress(page) {
   return address;
 }
 
+function loadDuckExtension(extPath) {
+  if (!extPath) throw new Error('DDG_EXT_PATH is not set');
+  const manifestPath = require('path').join(extPath, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!manifest.name || !manifest.manifest_version) throw new Error('DuckDuckGo extension manifest.json is invalid');
+  console.log('[duck] extension manifest valid: ' + JSON.stringify({ name: manifest.name, manifest_version: manifest.manifest_version, path: extPath }));
+  return manifest;
+}
+
 async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailToken, timeoutMs = 90000 }) {
   const puppeteer = loadPuppeteer();
+  const ddgExtPath = process.env.DDG_EXT_PATH || '';
+  loadDuckExtension(ddgExtPath);
   const browser = await puppeteer.launch({
     executablePath: findChrome(),
     headless: false,
@@ -1103,14 +1114,22 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
       '--window-size=1280,900',
       '--hide-scrollbars',
       '--mute-audio',
-      // Official DuckDuckGo extension is not installed in this runner; use the page flow.
       '--no-first-run',
+      '--disable-extensions-except=' + ddgExtPath,
+      '--load-extension=' + ddgExtPath,
     ],
   });
   let page;
   try {
     page = await browser.newPage();
-    console.log('[duck] official DuckDuckGo Chromium extension enabled: false (not installed in GitHub Actions runner)');
+    let extensionLoaded = false;
+    for (let i = 0; i < 10; i++) {
+      extensionLoaded = browser.targets().some((target) => /^chrome-extension:\/\//.test(target.url()));
+      if (extensionLoaded) break;
+      await sleep(500);
+    }
+    console.log('[duck] extensionLoaded=' + extensionLoaded);
+    if (!extensionLoaded) throw new Error('DuckDuckGo extension target was not loaded');
     console.log('[config] hasGasUrl=' + Boolean(gasMailUrl) + ' hasGasToken=' + Boolean(gasMailToken));
     await page.setViewport({ width: 1280, height: 900 });
     await ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs);
