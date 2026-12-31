@@ -1590,8 +1590,8 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
       const inputs = [...modal.querySelectorAll('input')].filter((i) => i.offsetParent && i.type !== 'hidden');
       const label = (i) => ((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || '')).toLowerCase();
-      const emailInput = inputs.find((i) => i.type === 'email' || /email/.test(label(i)));
-      const passInput = inputs.find((i) => i.type === 'password' || /pass/.test(label(i)));
+      const emailInput = inputs.find((i) => i.type === 'email' || /email|user|login/.test(label(i))) || inputs[0];
+      const passInput = inputs.find((i) => i.type === 'password' || /pass/.test(label(i))) || inputs[1];
       const set = (el, value) => {
         if (!el) return;
         const proto = HTMLInputElement.prototype;
