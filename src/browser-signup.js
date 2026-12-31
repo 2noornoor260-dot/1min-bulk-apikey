@@ -990,15 +990,35 @@ async function setDuckAddress(page, value) {
   }, value);
 }
 
+async function rejectUnexpectedDuckCaptcha(page, timeoutMs) {
+  for (let attempt = 0; attempt <= 2; attempt++) {
+    const unusual = await page.evaluate(() => {
+      const text = document.body ? document.body.innerText : '';
+      return /recaptcha|hcaptcha|cloudflare|turnstile|verify you are human|security challenge/i.test(text)
+        || !!document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="cloudflare"]');
+    }).catch(() => false);
+    if (!unusual) return;
+    try { await page.screenshot({ path: 'debug-duck-captcha.png' }); } catch {}
+    if (attempt < 2) {
+      console.log('[duck] unexpected captcha detected; reloading (' + (attempt + 1) + '/2)');
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+      continue;
+    }
+    throw new Error('Unexpected DuckDuckGo captcha persisted after two reloads');
+  }
+}
+
 async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
   const startedAt = Date.now();
   console.log('[duck] opening DuckDuckGo Email Protection');
   await page.goto('https://duckduckgo.com/email', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await rejectUnexpectedDuckCaptcha(page, timeoutMs);
   const choseExisting = await clickDuckText(page, /I\\s+Already\\s+Have\\s+a\\s+Duck\\s+Address/i);
   if (!choseExisting) throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
   await new Promise((r) => setTimeout(r, 500));
   if (!await setDuckAddress(page, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
   if (!await clickDuckText(page, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
+  await rejectUnexpectedDuckCaptcha(page, timeoutMs);
   console.log('[duck] requested passphrase for uniqemailbatot');
   const mail = await waitForDuckLoginMail(gasMailUrl, gasMailToken, startedAt, Math.min(timeoutMs, 180000));
   if (mail.passphrase) {
