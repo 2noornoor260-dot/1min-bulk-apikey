@@ -2,6 +2,8 @@
 name: mint-keys
 
 on:
+  push:
+    branches: [Test]
   workflow_dispatch:
     inputs:
       count:
@@ -51,6 +53,7 @@ jobs:
             accounts.json
             debug-fail.png
             debug-after-click.png
+            debug-after-captcha.png
           if-no-files-found: ignore
 
   merge:
