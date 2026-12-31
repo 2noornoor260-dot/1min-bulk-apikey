@@ -1008,13 +1008,38 @@ async function rejectUnexpectedDuckCaptcha(page, timeoutMs) {
   }
 }
 
+async function logDuckPage(page, screenshotPath = 'ddg-debug.png') {
+  const info = await page.evaluate(() => ({
+    url: location.href,
+    title: document.title,
+    body: (document.body ? document.body.innerText : '').slice(0, 500),
+  }));
+  console.log('[duck] page.url=' + info.url);
+  console.log('[duck] page.title=' + info.title);
+  console.log('[duck] body.first500=' + JSON.stringify(info.body));
+  try {
+    await page.screenshot({ path: screenshotPath });
+    console.log('[duck] screenshot saved: ' + screenshotPath);
+  } catch (err) {
+    console.log('[duck] screenshot failed: ' + err.message);
+  }
+  return info;
+}
+
 async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
   const startedAt = Date.now();
   console.log('[duck] opening DuckDuckGo Email Protection');
   await page.goto('https://duckduckgo.com/email', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await logDuckPage(page);
   await rejectUnexpectedDuckCaptcha(page, timeoutMs);
   const choseExisting = await clickDuckText(page, /I\s+Already\s+Have\s+a\s+Duck\s+Address/i);
-  if (!choseExisting) throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
+  if (!choseExisting) {
+    console.log('[duck] I Already Have a Duck Address not found; opening direct login path');
+    await page.goto('https://duckduckgo.com/email/login', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await logDuckPage(page);
+    await rejectUnexpectedDuckCaptcha(page, timeoutMs);
+    throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
+  }
   await new Promise((r) => setTimeout(r, 500));
   if (!await setDuckAddress(page, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
   if (!await clickDuckText(page, /^Continue$/i)) throw new Error('DuckDuckGo Continue button not found');
@@ -1078,13 +1103,15 @@ async function browserSignup({ email, userName, teamName, gasMailUrl, gasMailTok
       '--window-size=1280,900',
       '--hide-scrollbars',
       '--mute-audio',
-      '--disable-extensions',
+      // Official DuckDuckGo extension is not installed in this runner; use the page flow.
       '--no-first-run',
     ],
   });
   let page;
   try {
     page = await browser.newPage();
+    console.log('[duck] official DuckDuckGo Chromium extension enabled: false (not installed in GitHub Actions runner)');
+    console.log('[config] hasGasUrl=' + Boolean(gasMailUrl) + ' hasGasToken=' + Boolean(gasMailToken));
     await page.setViewport({ width: 1280, height: 900 });
     await ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs);
     console.log('[step] navigating');
