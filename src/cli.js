@@ -25,6 +25,7 @@ const GAP = parseInt(arg('--gap', BROWSER ? '8000' : '15000'), 10);
 const GAS_MAIL_URL = process.env.GAS_MAIL_URL || '';
 const GAS_MAIL_TOKEN = process.env.GAS_MAIL_TOKEN || '';
 const DDG_TOKEN = process.env.DDG_TOKEN || '';
+const EXISTING_EMAIL = process.env.EXISTING_EMAIL || '';
 const DDG_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function randName() {
@@ -79,11 +80,11 @@ function messageText(m) {
   return allStrings(m).join(' ').replace(/<[^>]+>/g, ' ');
 }
 
-async function mailboxDuck() {
+async function mailboxDuck({ avoidEmail = '' } = {}) {
   if (!DDG_TOKEN) throw new Error('DDG_TOKEN is required');
   const res = await fetch('https://quack.duckduckgo.com/api/email/addresses', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + DDG_TOKEN, 'User-Agent': DDG_USER_AGENT, Accept: 'application/json', 'Content-Length': '0' },
+    headers: { 'Cache-Control': 'no-cache, no-store', Authorization: 'Bearer ' + DDG_TOKEN, 'User-Agent': DDG_USER_AGENT, Accept: 'application/json', 'Content-Length': '0' },
   });
   const text = await res.text();
   let json = null;
@@ -94,6 +95,11 @@ async function mailboxDuck() {
   if (!address) throw new Error('Duck address response missing address');
   const email = /@duck\.com$/i.test(address) ? address : address + '@duck.com';
   console.log('[duck] generated address=' + email);
+  if (avoidEmail && email.toLowerCase() === avoidEmail.toLowerCase()) {
+    console.log('[duck] duplicate address returned; waiting 3s and refreshing once');
+    await new Promise((r) => setTimeout(r, 3000));
+    return mailboxDuck({ avoidEmail: '' });
+  }
   return { email, address, inboxId: '', id: 'duck-' + Date.now(), provider: 'duckduckgo' };
 }
 
@@ -150,16 +156,11 @@ async function signUp(exit, index) {
   if (BROWSER) {
     const { browserSignup } = require('./browser-signup');
     let r = await browserSignup({ email, userName, teamName, gasMailUrl: GAS_MAIL_URL, gasMailToken: GAS_MAIL_TOKEN });
-    if (r.status === 409 && /EMAIL_ALREADY_EXISTS/i.test(r.text || '')) {
-      console.log('[mail] generated address already exists; requesting a fresh Duck address');
-      const retryBox = await mailboxDuck();
-      box.email = retryBox.email;
-      box.address = retryBox.address;
-      email = retryBox.email;
-      r = await browserSignup({ email, userName, teamName, gasMailUrl: GAS_MAIL_URL, gasMailToken: GAS_MAIL_TOKEN });
+    if (r.status === 409 && /ACCOUNT_ALREADY_EXISTS|EMAIL_ALREADY_EXISTS/i.test(r.text || '')) {
+      throw new Error('signup returned 409 ACCOUNT_ALREADY_EXISTS; stopping without retry on this runner');
     }
     console.log('[debug] browser signup json:', JSON.stringify(r.json || r.text).slice(0, 2500));
-    if (r.status === 429) throw new Error(`signup rate-limited on this exit: ${r.text} (rotate the exit)`);
+    if (r.status === 429) { let retryAfter = ''; try { retryAfter = JSON.parse(r.text).retryAfter || ''; } catch {} throw new Error(`signup rate-limited; retryAfter=${retryAfter || 'unknown'} (no retry on this runner)`); }
     if (r.status !== 200) throw new Error(`browser signup HTTP ${r.status}: ${r.text}`);
     const storedEmail = r.email || (r.json && r.json.user && r.json.user.email);
     if (storedEmail) {
@@ -228,6 +229,30 @@ async function signUp(exit, index) {
   return { email, key, teamId, box: box.id };
 }
 
+async function findExistingPassword(email) {
+  const messages = await gasMessages({ limit: '20' });
+  const normalized = email.toLowerCase();
+  const candidates = messages.filter((m) => {
+    const body = messageText(m);
+    return body.toLowerCase().includes(normalized) && /1min/i.test(body);
+  });
+  const body = candidates.map(messageText).join('\n');
+  const exact = /Password\s+to\s+log\s+in\s+to\s+1min\.AI![\s\S]*?update\s+your\s+password\s+accordingly\.\s*([0-9]{6})/i.exec(body);
+  const fallback = /\b([0-9]{6})\b/.exec(body);
+  const password = exact ? exact[1] : (fallback ? fallback[1] : null);
+  console.log('[mail] existing email messageFound=' + Boolean(candidates.length) + ' passwordFound=' + Boolean(password) + ' passwordLength=' + (password ? password.length : 0));
+  return password;
+}
+
+async function existingLogin(email) {
+  const password = await findExistingPassword(email);
+  if (!password) throw new Error('no 1min.ai password message found for existing_email');
+  const { browserLoginAndMint } = require('./browser-signup');
+  const result = await browserLoginAndMint({ email, password });
+  console.log('[login] browser login status=' + result.loginStatus + ' key status=' + result.keyStatus);
+  return { email, key: result.key, teamId: result.teamId, box: 'existing-email' };
+}
+
 async function solveTurnstile(challengeId, exit) {
   const { solveCaptcha } = require('./solver');
   const r = await solveCaptcha({ type: 'turnstile', sitekey: '0x4AAAAAADlG3pCk8mNqMU5i', url: 'https://app.1min.ai/', proxy: null, cdata: challengeId, action: 'signup' });
@@ -243,9 +268,24 @@ function saveAccounts(l) { fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(l, nul
 
 async function main() {
   console.log('[config] hasGasUrl=' + Boolean(GAS_MAIL_URL) + ' hasGasToken=' + Boolean(GAS_MAIL_TOKEN) + ' hasDdgToken=' + Boolean(DDG_TOKEN));
-  console.log(`minting ${COUNT} account(s) — mode: ${BROWSER ? 'browser (DuckDuckGo alias, auto slide-captcha)' : 'HTTP'}, mail bridge: Google Apps Script`);
+  console.log(`minting ${COUNT} account(s) — mode: ${EXISTING_EMAIL ? 'existing_email login-only' : (BROWSER ? 'browser (DuckDuckGo alias, auto slide-captcha)' : 'HTTP')}, mail bridge: Google Apps Script`);
   const accounts = loadAccounts();
   let made = 0;
+  if (EXISTING_EMAIL) {
+    try {
+      const a = await existingLogin(EXISTING_EMAIL);
+      appendKey(a.key);
+      accounts.push({ ...a, status: 'ok', at: new Date().toISOString() });
+      made = 1;
+      console.log('[1/1] ok — ' + a.email);
+    } catch (e) {
+      console.error('[1/1] fail — ' + e.message);
+      accounts.push({ status: 'fail', error: e.message, at: new Date().toISOString() });
+    }
+    saveAccounts(accounts);
+    console.log('done — ' + made + '/1 key(s) in ' + KEYS_FILE);
+    process.exit(made > 0 ? 0 : 1);
+  }
   for (let i = 0; i < COUNT; i++) {
     try {
       const a = await signUp(null, i);
