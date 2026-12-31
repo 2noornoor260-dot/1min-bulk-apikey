@@ -1,0 +1,331 @@
+'use strict';
+
+const fs = require('fs');
+const { solveCaptcha } = require('./solver');
+
+const DDG_HOME = 'https://duckduckgo.com/email';
+const DDG_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function randomName() {
+  const left = ['amber', 'cobalt', 'fable', 'lumen', 'moss', 'quartz', 'river', 'violet'];
+  const right = ['arrow', 'bloom', 'cloud', 'ember', 'field', 'harbor', 'orbit', 'stone'];
+  return left[Math.floor(Math.random() * left.length)] + right[Math.floor(Math.random() * right.length)] + Math.floor(Math.random() * 900 + 100);
+}
+
+function rateLimitedError() {
+  return Object.assign(new Error('DuckDuckGo IP rate limited: Oops! Patience please. You can try again shortly.'), { ddgIpRateLimited: true });
+}
+
+function visibleInput(el) {
+  if (!el) return false;
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+}
+
+async function bodyText(page) {
+  return page.evaluate(() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim()).catch(() => '');
+}
+
+async function clickText(page, pattern, { timeoutMs = 20000, required = true } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const frame of page.frames()) {
+      const clicked = await frame.evaluate((source) => {
+        const rx = new RegExp(source, 'i');
+        const roots = [];
+        const visit = (root) => {
+          roots.push(root);
+          for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot);
+        };
+        visit(document);
+        for (const root of roots) {
+          const nodes = [...root.querySelectorAll('button,a,[role="button"],label')];
+          const hit = nodes.find((el) => {
+            const box = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+              && rx.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+          });
+          if (hit) {
+            hit.click();
+            return true;
+          }
+        }
+        return false;
+      }, pattern.source).catch(() => false);
+      if (clicked) {
+        await sleep(700);
+        return true;
+      }
+    }
+    await sleep(400);
+  }
+  if (required) throw new Error('DuckDuckGo text not found: ' + pattern);
+  return false;
+}
+
+async function fillInput(page, value, hints, { exclude = [] } = {}) {
+  const result = await page.evaluate(({ value, hints, exclude }) => {
+    const rx = new RegExp(hints, 'i');
+    const erx = exclude.length ? new RegExp(exclude.join('|'), 'i') : null;
+    const inputs = [...document.querySelectorAll('input,textarea')].filter((el) => {
+      if (!visibleInput(el)) return false;
+      const label = [el.type, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ');
+      return rx.test(label) && (!erx || !erx.test(label));
+    });
+    const input = inputs[0];
+    if (!input) return false;
+    const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    return true;
+  }, { value, hints, exclude });
+  if (!result) throw new Error('DuckDuckGo input not found: ' + hints);
+  return true;
+}
+
+async function clickContinue(page) {
+  return clickText(page, /^Continue$/i);
+}
+
+async function checkForRateLimit(page) {
+  const text = await bodyText(page);
+  if (/Oops!\s*Patience please\. You can try again shortly\./i.test(text)) throw rateLimitedError();
+  return text;
+}
+
+async function locateCaptchaTiles(page) {
+  return page.evaluate(() => {
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width >= 35 && r.height >= 35 && r.width <= 260 && r.height <= 260
+        && Math.abs(r.width - r.height) / Math.max(r.width, r.height) < 0.28
+        && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const phrase = [...document.querySelectorAll('*')].find((el) => /select all squares containing a duck/i.test(el.textContent || '') && (el.textContent || '').length < 180);
+    const roots = [];
+    let node = phrase;
+    for (let i = 0; node && i < 6; i++, node = node.parentElement) roots.push(node);
+    const source = roots.length ? roots : [document.body];
+    let candidates = [];
+    for (const root of source) {
+      candidates.push(...[...root.querySelectorAll('button,div,span,img,canvas')].filter(visible));
+      if (candidates.length >= 9) break;
+    }
+    const unique = [];
+    for (const el of candidates) {
+      if (unique.some((item) => item.el === el)) continue;
+      const r = el.getBoundingClientRect();
+      if (unique.some((item) => Math.abs(item.box.x - r.x) < 2 && Math.abs(item.box.y - r.y) < 2)) continue;
+      unique.push({ el, box: { x: r.x, y: r.y, width: r.width, height: r.height } });
+    }
+    const groups = [];
+    for (const item of unique) {
+      const near = unique.filter((other) => Math.abs(other.box.width - item.box.width) < 8 && Math.abs(other.box.height - item.box.height) < 8
+        && Math.abs(other.box.x - item.box.x) < item.box.width * 3.5
+        && Math.abs(other.box.y - item.box.y) < item.box.height * 3.5);
+      if (near.length >= 9) groups.push(near.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x).slice(0, 9));
+    }
+    const picked = groups.sort((a, b) => {
+      const aa = a.reduce((sum, item) => sum + item.box.width * item.box.height, 0);
+      const bb = b.reduce((sum, item) => sum + item.box.width * item.box.height, 0);
+      return aa - bb;
+    })[0] || [];
+    return picked.map((item) => item.box);
+  });
+}
+
+async function solveDuckGridCaptcha(page) {
+  const text = await bodyText(page);
+  if (!/select all squares containing a duck/i.test(text)) return false;
+  const boxes = await locateCaptchaTiles(page);
+  if (boxes.length !== 9) throw new Error('Duck captcha found but 9 tiles were not isolated');
+  const picks = [];
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    const clip = {
+      x: Math.max(0, Math.floor(box.x)),
+      y: Math.max(0, Math.floor(box.y)),
+      width: Math.max(1, Math.ceil(box.width)),
+      height: Math.max(1, Math.ceil(box.height)),
+    };
+    const imageB64 = (await page.screenshot({ clip })).toString('base64');
+    let answer = '';
+    try {
+      const solved = await solveCaptcha({
+        type: 'image',
+        imageB64,
+        url: page.url(),
+        log: () => {},
+      }, {
+        instruction: 'Classify this isolated DuckDuckGo captcha tile. Return only JSON {"containsDuck":true} or {"containsDuck":false}. Do not guess from surrounding tiles.',
+      });
+      answer = solved.token || '';
+    } catch (error) {
+      throw new Error('Duck captcha image classification failed: ' + String(error.message || error).slice(0, 180));
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(answer.trim()); } catch {}
+    if (parsed && parsed.containsDuck === true) picks.push(i);
+  }
+  for (const index of picks) {
+    const box = boxes[index];
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await sleep(120);
+  }
+  await clickText(page, /^Submit$/i);
+  await sleep(1200);
+  if (/select all squares containing a duck/i.test(await bodyText(page))) throw new Error('Duck captcha remained after Submit');
+  return true;
+}
+
+async function handleDuckCaptcha(page, timeoutMs) {
+  let text = await checkForRateLimit(page);
+  if (!/select all squares containing a duck/i.test(text)) return false;
+  await page.screenshot({ path: 'debug-duck-captcha.png' }).catch(() => {});
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await sleep(1200);
+  text = await checkForRateLimit(page);
+  if (/select all squares containing a duck/i.test(text)) await solveDuckGridCaptcha(page);
+  return true;
+}
+
+function extractConfirmation(text) {
+  const url = String(text || '').match(/https:\/\/[^\s<>"']*duckduckgo\.com[^\s<>"']*/i);
+  const code = String(text || '').match(/\b(\d{4,8})\b/);
+  return { url: url ? url[0].replace(/&amp;/g, '&') : '', code: code ? code[1] : '' };
+}
+
+async function captureAccessToken(page) {
+  const values = await page.evaluate(() => {
+    const found = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      const value = localStorage.getItem(key);
+      if (/access[_-]?token|auth[_-]?token|token/i.test(key) && value) found.push({ key, value });
+    }
+    for (const cookie of document.cookie.split(';')) {
+      const [key, ...rest] = cookie.trim().split('=');
+      const value = rest.join('=');
+      if (/access[_-]?token|auth[_-]?token|token/i.test(key) && value) found.push({ key, value });
+    }
+    return found;
+  }).catch(() => []);
+  return values.sort((a, b) => b.value.length - a.value.length)[0] || null;
+}
+
+async function signOut(page) {
+  await clickText(page, /^Sign Out$/i, { timeoutMs: 5000, required: false });
+}
+
+async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
+  const dropAddress = await mailClient.extendedAddress(session, { prefix: 'ddg' });
+  const duckName = randomName();
+  const duckAddress = duckName + '@duck.com';
+  const startedAt = Date.now();
+
+  await page.goto(DDG_HOME, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await sleep(1000);
+  await clickText(page, /Get Started/i);
+  await fillInput(page, duckAddress, 'duck address|username|@duck\\.com');
+  await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
+  await clickContinue(page);
+  await checkForRateLimit(page);
+  await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
+  await checkForRateLimit(page);
+
+  const confirmation = await mailClient.poll(session.id, {
+    timeoutMs: 120000,
+    startedAt,
+    targetAddresses: [dropAddress, session.address],
+    matcher: ({ text }) => /duckduckgo|duck address|confirm|verify/i.test(text) ? { confirmation: extractConfirmation(text) } : null,
+  });
+  if (confirmation.confirmation.url) {
+    await page.goto(confirmation.confirmation.url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  } else if (confirmation.confirmation.code) {
+    await fillInput(page, confirmation.confirmation.code, 'code|verification|otp');
+    await clickContinue(page);
+  } else {
+    throw new Error('DropMail DuckDuckGo confirmation had no safe link or code');
+  }
+  await checkForRateLimit(page);
+
+  const enterAddress = await bodyText(page);
+  if (/enter your duck address/i.test(enterAddress)) {
+    await fillInput(page, duckAddress, 'duck address|address|username');
+    await clickContinue(page);
+    await checkForRateLimit(page);
+  }
+  await clickText(page, /is yours/i, { timeoutMs: 15000, required: false });
+  await clickText(page, /^Next$/i, { timeoutMs: 10000, required: false });
+  await clickText(page, /^Done$/i, { timeoutMs: 10000, required: false });
+  await checkForRateLimit(page);
+
+  const access = await captureAccessToken(page);
+  console.log('[ddg] accessTokenCaptured=' + Boolean(access) + ' tokenLength=' + (access ? access.value.length : 0));
+
+  let privateAddress = '';
+  for (let attempt = 0; attempt < 2 && !privateAddress; attempt++) {
+    await clickText(page, /Generate Private Duck Address|New Private Duck Address|Create Private Duck Address/i, { timeoutMs: 10000, required: false });
+    const visible = await page.evaluate(() => {
+      const values = [...document.querySelectorAll('input')].filter(visibleInput).map((el) => el.value || '');
+      const body = document.body ? document.body.innerText : '';
+      return values.concat(body.match(/[a-z0-9._-]+@duck\.com/gi) || []);
+    });
+    privateAddress = visible.find((value) => /@duck\.com$/i.test(value)) || '';
+    if (!privateAddress) await sleep(700);
+  }
+  if (!privateAddress) throw new Error('DuckDuckGo account created but no private @duck.com address was returned');
+  return {
+    email: dropAddress,
+    duckAddress,
+    privateAddress: privateAddress.toLowerCase(),
+    accessTokenCaptured: Boolean(access),
+  };
+}
+
+async function createDuckAccount({ mailClient, session, usedPrivateAddresses = new Set(), timeoutMs = 90000 }) {
+  const puppeteer = (() => {
+    try { return require('puppeteer-core'); } catch {}
+    try { return require(process.cwd() + '/node_modules/puppeteer-core'); } catch {}
+    throw new Error('puppeteer-core not found');
+  })();
+  const chrome = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'].filter(Boolean).find((item) => {
+    try { fs.accessSync(item, fs.constants.X_OK); return true; } catch { return false; }
+  });
+  if (!chrome) throw new Error('no Chrome found for DuckDuckGo account creation');
+
+  const browser = await puppeteer.launch({
+    executablePath: chrome,
+    headless: false,
+    ignoreDefaultArgs: ['--enable-automation'],
+    userAgent: DDG_UA,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled', '--window-size=1280,900', '--hide-scrollbars', '--mute-audio', '--no-first-run'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 900 });
+  try {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const account = await createOneDuckAccount({ page, mailClient, session, timeoutMs });
+      if (!usedPrivateAddresses.has(account.privateAddress)) {
+        usedPrivateAddresses.add(account.privateAddress);
+        return account;
+      }
+      console.log('[ddg] duplicate private address; signing out and creating a fresh DDG account');
+      await signOut(page);
+    }
+    throw new Error('DuckDuckGo returned a previously used private address three times');
+  } finally {
+    await browser.close();
+  }
+}
+
+module.exports = { createDuckAccount, rateLimitedError };
