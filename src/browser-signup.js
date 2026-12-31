@@ -962,42 +962,51 @@ async function waitForDuckLoginMail(gasMailUrl, gasMailToken, startedAt, timeout
 }
 
 async function clickDuckText(page, re) {
-  return page.evaluate((source) => {
-    const rx = new RegExp(source, 'i');
-    const els = [...document.querySelectorAll('button,a,[role="button"],label,div,span')];
-    const el = els.find((node) => {
-      const r = node.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim());
-    });
-    if (!el) return false;
-    el.click();
-    return true;
-  }, re.source);
+  for (const frame of page.frames()) {
+    const found = await frame.evaluate((source) => {
+      const rx = new RegExp(source, 'i');
+      const roots = [];
+      const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
+      visit(document);
+      const els = roots.flatMap((root) => [...root.querySelectorAll('button,a,[role="button"],label,div,span')]);
+      const el = els.find((node) => {
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim());
+      });
+      if (!el) return false;
+      el.click();
+      return true;
+    }, re.source).catch(() => false);
+    if (found) return true;
+  }
+  return false;
 }
 
 async function setDuckAddress(page, value) {
-  return page.evaluate((v) => {
-    const roots = [];
-    const visit = (root) => {
-      roots.push(root);
-      for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) visit(el.shadowRoot);
-      }
-    };
-    visit(document);
-    const candidates = roots.flatMap((root) => [...root.querySelectorAll('input,textarea')]);
-    const input = candidates.find((el) => {
-      const hint = ((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-      return /duck address|email|address|username|passphrase|one-time/.test(hint) || el.type === 'text';
-    });
-    if (!input) return false;
-    const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-    setter.call(input, v);
-    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-    return true;
-  }, value);
+  for (const frame of page.frames()) {
+    const found = await frame.evaluate((v) => {
+      const roots = [];
+      const visit = (root) => {
+        roots.push(root);
+        for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot);
+      };
+      visit(document);
+      const candidates = roots.flatMap((root) => [...root.querySelectorAll('input,textarea')]);
+      const input = candidates.find((el) => {
+        const hint = ((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        return /duck address|email|address|username|passphrase|one-time/.test(hint) || el.type === 'text';
+      });
+      if (!input) return false;
+      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(input, v);
+      input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      return true;
+    }, value).catch(() => false);
+    if (found) return true;
+  }
+  return false;
 }
 
 async function rejectUnexpectedDuckCaptcha(page, timeoutMs) {
@@ -1051,6 +1060,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
     throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
   }
   await new Promise((r) => setTimeout(r, 1000));
+  console.log('[duck] frames after existing-address click:', JSON.stringify(page.frames().map((f) => f.url())));
   await page.waitForFunction(() => {
     const roots = [];
     const visit = (root) => { roots.push(root); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot); };
