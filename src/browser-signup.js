@@ -938,8 +938,8 @@ function duckMailText(message) {
 }
 
 function duckPassphrase(text) {
-  const s = String(text || '').replace(/\\s+/g, ' ');
-  const m = /(?:one[- ]time passphrase|passphrase)[^A-Za-z]{0,80}([A-Za-z][A-Za-z'-]{2,}(?:\\s+[A-Za-z][A-Za-z'-]{2,}){3})/i.exec(s);
+  const s = String(text || '').replace(/\s+/g, ' ');
+  const m = /(?:one[- ]time passphrase|passphrase)[^A-Za-z]{0,80}([A-Za-z][A-Za-z'-]{2,}(?:\s+[A-Za-z][A-Za-z'-]{2,}){3})/i.exec(s);
   return m ? m[1] : null;
 }
 
@@ -951,8 +951,8 @@ async function waitForDuckLoginMail(gasMailUrl, gasMailToken, startedAt, timeout
       const text = duckMailText(message);
       const date = message.date || message.timestamp || message.internalDate || '';
       if (date && !Number.isNaN(Date.parse(date)) && Date.parse(date) < startedAt - 2000) continue;
-      if (!/support@duck\\.com/i.test(text) && !/duckduckgo/i.test(text)) continue;
-      const loginUrl = text.match(/https:\\/\\/duckduckgo\\.com\\/email\\/login\\?[^\\s<>"']+/i);
+      if (!/support@duck\.com/i.test(text) && !/duckduckgo/i.test(text)) continue;
+      const loginUrl = text.match(/https:\/\/duckduckgo\.com\/email\/login\?[^\s<>"']+/i);
       const passphrase = duckPassphrase(text);
       if (passphrase || loginUrl) return { passphrase, loginUrl: loginUrl ? loginUrl[0] : null, text };
     }
@@ -967,7 +967,7 @@ async function clickDuckText(page, re) {
     const els = [...document.querySelectorAll('button,a,[role="button"],label,div,span')];
     const el = els.find((node) => {
       const r = node.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim());
+      return r.width > 0 && r.height > 0 && rx.test((node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim());
     });
     if (!el) return false;
     el.click();
@@ -1013,7 +1013,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
   console.log('[duck] opening DuckDuckGo Email Protection');
   await page.goto('https://duckduckgo.com/email', { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await rejectUnexpectedDuckCaptcha(page, timeoutMs);
-  const choseExisting = await clickDuckText(page, /I\\s+Already\\s+Have\\s+a\\s+Duck\\s+Address/i);
+  const choseExisting = await clickDuckText(page, /I\s+Already\s+Have\s+a\s+Duck\s+Address/i);
   if (!choseExisting) throw new Error('DuckDuckGo option "I Already Have a Duck Address" not found');
   await new Promise((r) => setTimeout(r, 500));
   if (!await setDuckAddress(page, 'uniqemailbatot')) throw new Error('DuckDuckGo address field not found');
@@ -1031,7 +1031,7 @@ async function ensureDuckSession(page, gasMailUrl, gasMailToken, timeoutMs) {
   } else {
     throw new Error('DuckDuckGo mail had neither passphrase nor login link');
   }
-  await page.waitForFunction(() => /Autofill enabled in this browser|@duck\\.com/i.test(document.body ? document.body.innerText : ''), { timeout: 30000 });
+  await page.waitForFunction(() => /Autofill enabled in this browser|@duck\.com/i.test(document.body ? document.body.innerText : ''), { timeout: 30000 });
   return true;
 }
 
@@ -1059,7 +1059,7 @@ async function generatePrivateDuckAddress(page) {
     const input = [...document.querySelectorAll('input')].find((el) => el.type === 'email' || /email/i.test((el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '')));
     return input ? input.value : '';
   });
-  if (!/@duck\\.com$/i.test(address)) throw new Error('DuckDuckGo did not generate a private @duck.com address');
+  if (!/@duck\.com$/i.test(address)) throw new Error('DuckDuckGo did not generate a private @duck.com address');
   console.log('[duck] generated private address:', address);
   return address;
 }
