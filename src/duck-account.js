@@ -639,9 +639,11 @@ async function handleDuckCaptcha(page, timeoutMs, signupState) {
 }
 
 function extractConfirmation(text) {
-  const url = String(text || '').match(/https:\/\/[^\s<>"']*duckduckgo\.com[^\s<>"']*/i);
-  const code = String(text || '').match(/\b(\d{4,8})\b/);
-  return { url: url ? url[0].replace(/&amp;/g, '&') : '', code: code ? code[1] : '' };
+  const value = String(text || '');
+  const url = value.match(/https:\/\/[^\\s<>"']*duckduckgo\\.com[^\\s<>"']*/i);
+  const labeled = value.match(/(?:passphrase|one[- ]time passphrase|verification code|otp)\\s*(?:is|:)?\\s*([A-Za-z0-9][A-Za-z0-9 -]{3,31})/i);
+  const code = labeled ? labeled[1].trim() : (value.match(/\\b(\\d{4,8})\\b/) || [])[1] || '';
+  return { url: url ? url[0].replace(/&amp;/g, '&') : '', code, rawText: value.slice(0, 1200) };
 }
 
 async function captureAccessToken(page) {
@@ -718,21 +720,32 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     throw new Error('Duck signup did not return 2xx; refusing to poll DropMail');
   }
 
+  console.log('[ddg-mail] polling start address=' + dropAddress);
   const confirmation = await mailClient.poll(session.id, {
     timeoutMs: 120000,
     startedAt,
     targetAddresses: [dropAddress, session.address],
-    matcher: ({ text }) => /duckduckgo|duck address|confirm|verify/i.test(text) ? { confirmation: extractConfirmation(text) } : null,
+    matcher: ({ text }) => /duckduckgo|duck address|confirm|verify|passphrase|one-time/i.test(text)
+      ? { confirmation: extractConfirmation(text), rawText: String(text || '').slice(0, 1200) } : null,
   });
+  console.log('[ddg-mail] polling received url=' + Boolean(confirmation.confirmation.url)
+    + ' code=' + Boolean(confirmation.confirmation.code)
+    + ' raw=' + JSON.stringify(confirmation.confirmation.rawText || '').slice(0, 500));
   if (confirmation.confirmation.url) {
+    console.log('[ddg-mail] activation=opening-link same-context');
     await page.goto(confirmation.confirmation.url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   } else if (confirmation.confirmation.code) {
-    await fillInput(page, confirmation.confirmation.code, 'code|verification|otp');
-    await clickContinue(page);
+    console.log('[ddg-mail] activation=entering-passphrase');
+    await fillInput(page, confirmation.confirmation.code, 'passphrase|one.?time|verification|otp|code');
+    const completed = await clickText(page, /^Complete$/i, { timeoutMs: 10000, required: false })
+      || await clickContinue(page);
+    console.log('[ddg-mail] passphraseSubmitted=' + completed);
   } else {
-    throw new Error('DropMail DuckDuckGo confirmation had no safe link or code');
+    throw new Error('DropMail DuckDuckGo confirmation had no safe link or passphrase');
   }
+  await sleep(1500);
   await checkForRateLimit(page);
+  console.log('[ddg-mail] afterActivation text=' + (await bodyText(page)).slice(0, 500));
 
   const enterAddress = await bodyText(page);
   if (/enter your duck address/i.test(enterAddress)) {
