@@ -226,11 +226,19 @@ async function clickNextIfPresent(page) {
 
 async function advanceDuckWelcome(page) {
   for (let step = 0; step < 3; step++) {
-    const hasInput = await page.evaluate(() => [...document.querySelectorAll('input,textarea')].some((el) => visibleInput(el))).catch(() => false);
+    const hasInput = await page.evaluate(() => [...document.querySelectorAll('input,textarea')].some((el) => {
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+    })).catch(() => false);
     if (hasInput) return true;
     if (!await clickNextIfPresent(page)) break;
   }
-  return page.evaluate(() => [...document.querySelectorAll('input,textarea')].some((el) => visibleInput(el))).catch(() => false);
+  return page.evaluate(() => [...document.querySelectorAll('input,textarea')].some((el) => {
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+  })).catch(() => false);
 }
 
 async function checkForRateLimit(page) {
