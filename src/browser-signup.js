@@ -1162,7 +1162,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[mail] using DropMail-backed Duck address: ' + email);
 
     console.log('[step] filling form');
-    const filledInfo = await page.evaluate((email, userName, teamName, ref) => {
+    const filledInfo = await page.evaluate(({ email, userName, teamName, ref }) => {
       const set = (el, v) => {
         const s = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
         s.call(el, v);
@@ -1187,8 +1187,9 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
         name: nameInput ? nameInput.value : null,
         email: emailInput ? emailInput.value : null,
       };
-    }, email, userName, teamName, REFERRER_ID);
+    }, { email, userName, teamName, ref: REFERRER_ID });
     console.log('[debug] filled:', JSON.stringify(filledInfo));
+    await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
 
     await new Promise((r) => setTimeout(r, 2000));
     console.log('[step] closing onboarding if present');
@@ -1196,6 +1197,14 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
     else console.log('[debug] onboarding: not found');
 
+    await page.evaluate(() => {
+      const visible = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
+      for (const el of [...document.querySelectorAll('[role="dialog"], .ant-modal, .modal, [class*="workspace" i]')]) {
+        if (!visible(el)) continue;
+        const close = [...el.querySelectorAll('button,[role="button"],a')].find((x) => /close|dismiss|×|cancel|got it/i.test((x.innerText || x.textContent || x.getAttribute('aria-label') || '').trim()));
+        if (close) close.click();
+      }
+    }).catch(() => {});
     console.log('[step] locating I am human in modal (waiting up to 15s)');
     const humanStart = Date.now();
     let human = await locateHumanCheckbox(page);
@@ -1438,7 +1447,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     return {found:true,emailValue:best.email.value||'',passwordLength:(best.pass.value||'').length,buttonCount:buttons.length,buttonDisabled:buttons.length ? Boolean(buttons[buttons.length-1].disabled) : null,searchBarHasEmail:Boolean(search && /@duck\.com/i.test(search.value||'')),referrerShown:refMatch ? refMatch[1].trim().slice(0,120) : (allText.match(/No Referrer/i)||[''])[0],modalText:allText.slice(0,500)};
   });
 
-  const fillModal = async () => page.evaluate((mail,pw) => {
+  const fillModal = async () => page.evaluate(({ mail, pw }) => {
     const visible=(e)=>{if(!e)return false;const r=e.getBoundingClientRect();const s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';};
     const emails=[...document.querySelectorAll('input[placeholder*="email" i],input[type="email"]')].filter(visible);
     const passes=[...document.querySelectorAll('input[type="password"]')].filter(visible);
@@ -1447,7 +1456,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     const set=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));};
     set(emailInput,mail);set(passInput,pw);passInput.focus();passInput.blur();
     return {found:true,emailValue:emailInput.value||'',passwordLength:(passInput.value||'').length};
-  },email,password);
+  }, { mail: email, pw: password });
 
   try {
     page = await browser.newPage();
