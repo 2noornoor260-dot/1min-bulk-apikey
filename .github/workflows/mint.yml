@@ -2,11 +2,6 @@
 name: mint-keys
 
 on:
-  push:
-    branches:
-      - Test
-    paths:
-      - src/duck-account.js
   workflow_dispatch:
     inputs:
       count:
