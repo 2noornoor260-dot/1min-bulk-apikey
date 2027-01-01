@@ -117,11 +117,66 @@ async function clickContinue(page) {
   return clickText(page, /^Continue$/i);
 }
 
+async function duckPageSnapshot(page) {
+  return {
+    url: page.url(),
+    title: await page.title().catch(() => ''),
+    text: (await bodyText(page)).slice(0, 700),
+  };
+}
+
 async function clickNextIfPresent(page) {
   const button = page.getByRole('button', { name: /^Next$/i }).first();
   if (await button.isVisible().catch(() => false)) {
-    await button.click({ timeout: 15000 });
+    const before = await duckPageSnapshot(page);
+    const beforePages = page.context().pages().length;
+    const details = await button.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return {
+        tag: el.tagName,
+        text: (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(),
+        disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+        href: el.getAttribute('href'),
+        box: { x: box.x, y: box.y, width: box.width, height: box.height },
+        outerHTML: el.outerHTML.slice(0, 1200),
+      };
+    }).catch((error) => ({ inspectError: error.message }));
+    console.log('[ddg-next] matched=' + JSON.stringify(details));
+    let locatorError = '';
+    try {
+      await button.click({ timeout: 15000 });
+    } catch (error) {
+      locatorError = error.message;
+      console.error('[ddg-next] locator.click failed=' + locatorError);
+    }
     await sleep(1200);
+    let after = await duckPageSnapshot(page);
+    let afterPages = page.context().pages().length;
+    let changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
+    if (!changed) {
+      const box = await button.boundingBox().catch(() => null);
+      if (box) {
+        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        console.log('[ddg-next] mouseFallback=' + JSON.stringify(point));
+        await page.mouse.click(point.x, point.y);
+        await sleep(1500);
+        after = await duckPageSnapshot(page);
+        afterPages = page.context().pages().length;
+        changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
+      }
+    }
+    await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
+    console.log('[ddg-next] after=' + JSON.stringify({
+      beforeUrl: before.url,
+      afterUrl: after.url,
+      urlChanged: before.url !== after.url,
+      textChanged: before.text !== after.text,
+      pagesBefore: beforePages,
+      pagesAfter: afterPages,
+      changed,
+      locatorError,
+      text: after.text,
+    }));
     return true;
   }
   return clickText(page, /^Next$/i, { timeoutMs: 15000, required: false });
@@ -405,6 +460,13 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
   });
   await waitForDuckExtension(context, manifest);
   const page = context.pages()[0] || await context.newPage();
+  page.on('console', (message) => {
+    if (message.type() === 'error') console.error('[ddg] console.error=' + message.text());
+  });
+  page.on('pageerror', (error) => console.error('[ddg] pageerror=' + error.message));
+  page.on('response', (response) => {
+    if (response.status() >= 400) console.error('[ddg] network status=' + response.status() + ' url=' + response.url());
+  });
   try {
     for (let attempt = 1; attempt <= 3; attempt++) {
       const account = await createOneDuckAccount({ page, mailClient, session, timeoutMs });
