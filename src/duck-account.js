@@ -179,6 +179,48 @@ async function clickNextIfPresent(page) {
     }));
     return true;
   }
+  const domDetails = await page.evaluate(() => {
+    const nodes = [...document.querySelectorAll('button,a,[role="button"]')];
+    const hit = nodes.find((el) => {
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+        && /^Next$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+    });
+    if (!hit) return null;
+    const box = hit.getBoundingClientRect();
+    return {
+      tag: hit.tagName,
+      text: (hit.innerText || hit.textContent || '').replace(/\s+/g, ' ').trim(),
+      disabled: Boolean(hit.disabled || hit.getAttribute('aria-disabled') === 'true'),
+      href: hit.getAttribute('href'),
+      box: { x: box.x, y: box.y, width: box.width, height: box.height },
+      outerHTML: hit.outerHTML.slice(0, 1200),
+    };
+  }).catch(() => null);
+  if (domDetails) {
+    const before = await duckPageSnapshot(page);
+    const beforePages = page.context().pages().length;
+    console.log('[ddg-next] matched=' + JSON.stringify(domDetails));
+    const point = { x: domDetails.box.x + domDetails.box.width / 2, y: domDetails.box.y + domDetails.box.height / 2 };
+    console.log('[ddg-next] mousePrimary=' + JSON.stringify(point));
+    await page.mouse.click(point.x, point.y);
+    await sleep(1500);
+    const after = await duckPageSnapshot(page);
+    const afterPages = page.context().pages().length;
+    await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
+    console.log('[ddg-next] after=' + JSON.stringify({
+      beforeUrl: before.url,
+      afterUrl: after.url,
+      urlChanged: before.url !== after.url,
+      textChanged: before.text !== after.text,
+      pagesBefore: beforePages,
+      pagesAfter: afterPages,
+      changed: before.url !== after.url || before.text !== after.text || afterPages !== beforePages,
+      text: after.text,
+    }));
+    return true;
+  }
   return clickText(page, /^Next$/i, { timeoutMs: 15000, required: false });
 }
 
