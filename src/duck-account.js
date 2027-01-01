@@ -415,18 +415,68 @@ async function openDuckEmail(page, timeoutMs) {
 }
 
 async function locateCaptchaTiles(page) {
-  const boxes = await page.evaluate(() => {
-    const nodes = [...document.querySelectorAll('[aria-label^="Puzzle tile "], img[alt^="Puzzle tile "], img[aria-label^="Puzzle tile "]')]
-      .filter((el) => /^Puzzle tile [1-9]$/i.test(el.getAttribute('aria-label') || el.getAttribute('alt') || ''))
-      .sort((a, b) => Number((a.getAttribute('aria-label') || a.getAttribute('alt')).match(/(\\d)$/)[1])
-        - Number((b.getAttribute('aria-label') || b.getAttribute('alt')).match(/(\\d)$/)[1]));
-    return nodes.slice(0, 9).map((el) => {
+  const result = await page.evaluate(() => {
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      return r.width >= 40 && r.height >= 40 && s.display !== 'none' && s.visibility !== 'hidden';
+    };
+    const box = (el) => {
       const r = el.getBoundingClientRect();
       return { x: r.x, y: r.y, width: r.width, height: r.height };
-    }).filter((r) => r.width > 0 && r.height > 0);
+    };
+    const unique = (els) => {
+      const seen = [];
+      for (const el of els) {
+        if (!visible(el)) continue;
+        const b = box(el);
+        if (!seen.some((x) => Math.abs(x.x - b.x) < 2 && Math.abs(x.y - b.y) < 2)) seen.push(b);
+      }
+      return seen.sort((a, b) => a.y - b.y || a.x - b.x).slice(0, 9);
+    };
+
+    // 1) The captcha in Run #81 exposed nine visible images but put the label
+    // in surrounding text, not alt/aria-label.
+    const images = [...document.querySelectorAll('img')].filter(visible);
+    if (images.length === 9) return { boxes: unique(images), selector: 'visible img (exactly 9)' };
+
+    // 2) Use Puzzle tile text and select the image/tile container.
+    const labels = [...document.querySelectorAll('*')].filter((el) => /^Puzzle tile\\s*[1-9]$/i.test((el.innerText || el.textContent || '').trim()));
+    const labelled = [];
+    for (const label of labels) {
+      const candidate = label.matches('img') ? label : label.querySelector('img') || label.closest('button,label,[role="button"]') || label;
+      if (candidate && visible(candidate)) labelled.push(candidate);
+    }
+    const labelledBoxes = unique(labelled);
+    if (labelledBoxes.length === 9) return { boxes: labelledBoxes, selector: 'Puzzle tile text -> img/tile container' };
+
+    // 3) Last resort: nine equal-sized squares near the captcha prompt.
+    const prompt = [...document.querySelectorAll('*')].find((el) =>
+      /select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(el.textContent || ''));
+    const root = prompt || document.body;
+    const candidates = [...root.querySelectorAll('img,button,label,[role="button"],div,span,canvas')].filter(visible);
+    const groups = [];
+    for (const item of candidates) {
+      const b = box(item);
+      const near = candidates.filter((other) => {
+        const o = box(other);
+        return Math.abs(o.width - b.width) < 8 && Math.abs(o.height - b.height) < 8
+          && Math.abs(o.x - b.x) < b.width * 3.5 && Math.abs(o.y - b.y) < b.height * 3.5;
+      });
+      if (near.length >= 9) groups.push(unique(near));
+    }
+    const fallback = groups.sort((a, b) => a.length - b.length)[0] || [];
+    if (fallback.length === 9) return { boxes: fallback, selector: 'equal squares near captcha prompt' };
+
+    return {
+      boxes: [],
+      selector: 'none',
+      containerHTML: String((prompt && (prompt.parentElement || prompt)) || document.body).innerHTML.slice(0, 1500),
+    };
   });
-  console.log('[ddg-captcha] selector=[aria-label^="Puzzle tile "],img[alt^="Puzzle tile "],img[aria-label^="Puzzle tile "] tileCount=' + boxes.length);
-  return boxes;
+  console.log('[ddg-captcha] selector=' + result.selector + ' tileCount=' + result.boxes.length);
+  if (!result.boxes.length) console.log('[ddg-captcha] captchaContainerInnerHTML=' + JSON.stringify(result.containerHTML || ''));
+  return result.boxes;
 }
 
 async function logCaptchaDiagnostics(context, reason) {
