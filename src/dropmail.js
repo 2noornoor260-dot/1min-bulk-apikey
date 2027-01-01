@@ -28,11 +28,17 @@ function collectStrings(value, out = []) {
   return out;
 }
 
+function htmlToVisibleText(value) {
+  return String(value || '')
+    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')
+    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')
+    .replace(/<head[\\s\\S]*?<\\/head>/gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+}
 function messageText(message) {
-  return collectStrings(message).join(' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return htmlToVisibleText([message.text || '', message.html || ''].join(' '));
 }
 
 function messageDate(message) {
@@ -158,7 +164,7 @@ class DropMailClient {
         const recipients = collectStrings([message.toAddr, message.headerTo]).map((value) => value.toLowerCase());
         const targeted = !targets.size || recipients.some((value) => [...targets].some((target) => value.includes(target)));
         if (!targeted && targets.size) continue;
-        const match = matcher ? matcher({ message, text, targeted }) : { message, text };
+        const match = matcher ? matcher({ message, text, html: String(message.html || ''), targeted }) : { message, text, html: String(message.html || '') };
         if (match) return { ...match, message, text, targeted };
       }
       await new Promise((resolve) => setTimeout(resolve, 3500));
