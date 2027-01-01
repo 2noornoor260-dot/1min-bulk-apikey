@@ -875,66 +875,123 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     throw new Error('DropMail DuckDuckGo confirmation had no safe link or passphrase');
   }
   console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-wait-ready');
-  const activationWaitStartedAt = Date.now();
-  const activationDeadline = activationWaitStartedAt + 8000;
-  let activationReady = false;
-  let activationReason = '';
-  let activationDiagnostics = [];
-  while (Date.now() <= activationDeadline && !activationReady) {
-    activationDiagnostics = [];
+  const inspectActivationTabs = async () => {
+    const tabs = [];
     for (const activePage of page.context().pages()) {
       if (activePage.isClosed()) continue;
-      const activeBodyText = await activePage.evaluate(() => document.body?.innerText || '').catch(() => '');
-      activationDiagnostics.push({ url: activePage.url(), bodyText: activeBodyText.slice(0, 700) });
-      const text = activeBodyText.toLowerCase();
-      if (text.includes('private duck address generator')) activationReason = 'generator-text';
-      else if (text.includes('generate private duck address')) activationReason = 'generate-button';
-      else if (text.includes('autofill enabled')) activationReason = 'autofill-enabled';
-      if (activationReason) {
-        activationReady = true;
-        break;
+      const bodyText = await activePage.evaluate(() => document.body?.innerText || '').catch(() => '');
+      const url = activePage.url();
+      tabs.push({ url, bodyText: bodyText.slice(0, 700) });
+      const text = bodyText.toLowerCase();
+      if (text.includes('private duck address generator')
+        || text.includes('generate private duck address')
+        || text.includes('autofill enabled')) {
+        return { reason: 'generator-ready', page: activePage, tabs };
+      }
+      const welcomePage = url.toLowerCase().includes('/email/welcome') || text.includes('is yours!');
+      if (welcomePage) {
+        const nextVisible = await activePage.evaluate(() => {
+          const visible = (el) => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+          };
+          const next = [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
+            .find((el) => String(el.innerText || el.textContent || el.value || '').trim().toLowerCase() === 'next');
+          const className = next && typeof next.className === 'string' ? next.className : '';
+          return Boolean(next && visible(next) && !next.disabled
+            && next.getAttribute('aria-disabled') !== 'true' && !/disabled/i.test(className));
+        }).catch(() => false);
+        if (nextVisible) return { reason: 'welcome-next-visible', page: activePage, tabs };
       }
     }
-    if (activationReady) break;
+    return { reason: '', page: null, tabs };
+  };
+  const activationWaitStartedAt = Date.now();
+  const activationDeadline = activationWaitStartedAt + 8000;
+  let activationState = { reason: '', page: null, tabs: [] };
+  while (Date.now() <= activationDeadline) {
+    activationState = await inspectActivationTabs();
+    if (activationState.reason) break;
     const remainingMs = activationDeadline - Date.now();
     if (remainingMs <= 0) break;
     await sleep(Math.min(150, remainingMs));
   }
   const activationWaitedMs = Date.now() - activationWaitStartedAt;
-  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + activationReady
-    + ' waitedMs=' + activationWaitedMs + ' reason=' + (activationReason || 'timeout'));
-  if (!activationReady) {
-    console.log('[ddg-mail] activation-ready-timeout tabs=' + JSON.stringify(activationDiagnostics));
+  const activationReason = activationState.reason || 'timeout';
+  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + Boolean(activationState.reason)
+    + ' waitedMs=' + activationWaitedMs + ' reason=' + activationReason);
+  if (!activationState.reason) {
+    console.log('[ddg-mail] activation-ready-timeout tabs=' + JSON.stringify(activationState.tabs));
   }
   await checkForRateLimit(page);
   if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
-  if (!activationReady) {
-    for (let step = 0; step < 6; step++) {
-    const before = await duckPageSnapshot(page);
-    const beforePages = page.context().pages().length;
-    const textNow = await bodyText(page);
-    if (!/is yours!|welcome|email protection|let's get started/i.test(textNow)) break;
-    let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
-    if (!clicked) {
-      const candidates = await page.evaluate(() => [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
-        .map((el) => ({ el, text: (el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim() }))
-        .filter((x) => x.text && /next|let'?s get started|got it|done/i.test(x.text)));
-      console.log('[ddg-mail] clickableCandidates=' + JSON.stringify(candidates.map((x) => ({
-        tag: x.el.tagName, text: x.text, href: x.el.getAttribute('href'), class: x.el.className,
-      }))));
-      clicked = await page.evaluate(() => {
-        const el = [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
-          .find((node) => /next|let'?s get started|got it|done/i.test((node.innerText || node.textContent || node.value || '').trim()));
-        if (!el) return false;
-        el.click();
-        return true;
-      }).catch(() => false);
+  let generatorReady = activationReason === 'generator-ready';
+  const waitForGeneratorReady = async (timeoutMs = 5000) => {
+    const waitStartedAt = Date.now();
+    const deadline = waitStartedAt + timeoutMs;
+    let ready = false;
+    while (Date.now() <= deadline) {
+      for (const activePage of page.context().pages()) {
+        if (activePage.isClosed()) continue;
+        const bodyText = await activePage.evaluate(() => document.body?.innerText || '').catch(() => '');
+        const text = bodyText.toLowerCase();
+        if (text.includes('private duck address generator')
+          || text.includes('generate private duck address')
+          || text.includes('autofill enabled')) {
+          ready = true;
+          break;
+        }
+      }
+      if (ready) break;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      await sleep(Math.min(150, remainingMs));
     }
+    return { ready, waitedMs: Date.now() - waitStartedAt, reason: ready ? 'generator-ready' : 'timeout' };
+  };
+  if (activationReason === 'welcome-next-visible' && activationState.page) {
+    const nextClicked = await clickText(activationState.page, /^Next$/i, { timeoutMs: 1500, required: false });
+    if (nextClicked) {
+      afterActivationNextClicked = true;
+      const afterNext = await waitForGeneratorReady(5000);
+      console.log('[ddg-mail] afterNextWait waitedMs=' + afterNext.waitedMs + ' reason=' + afterNext.reason);
+      generatorReady = afterNext.ready;
+    }
+  }
+  if (!generatorReady) {
+    for (let step = 0; step < 6; step++) {
+      const before = await duckPageSnapshot(page);
+      const beforePages = page.context().pages().length;
+      const textNow = await bodyText(page);
+      if (!/is yours!|welcome|email protection|let's get started/i.test(textNow)) break;
+      let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
+      if (!clicked) {
+        const candidates = await page.evaluate(() => [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
+          .map((el) => ({ el, text: (el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim() }))
+          .filter((x) => x.text && /next|let'?s get started|got it|done/i.test(x.text)));
+        console.log('[ddg-mail] clickableCandidates=' + JSON.stringify(candidates.map((x) => ({
+          tag: x.el.tagName, text: x.text, href: x.el.getAttribute('href'), class: x.el.className,
+        }))));
+        clicked = await page.evaluate(() => {
+          const el = [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
+            .find((node) => /next|let'?s get started|got it|done/i.test((node.innerText || node.textContent || node.value || '').trim()));
+          if (!el) return false;
+          el.click();
+          return true;
+        }).catch(() => false);
+      }
       if (!clicked) break;
       afterActivationNextClicked = true;
       await waitForDuckPageChange(page, { ...before, pages: beforePages });
+      const afterNext = await waitForGeneratorReady(5000);
+      console.log('[ddg-mail] afterNextWait waitedMs=' + afterNext.waitedMs + ' reason=' + afterNext.reason);
       if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
+      if (afterNext.ready) {
+        generatorReady = true;
+        break;
+      }
     }
   }
   console.log('[ddg-mail] afterActivationNextClicked=' + afterActivationNextClicked);
