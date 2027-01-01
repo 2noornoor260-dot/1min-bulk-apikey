@@ -99,8 +99,9 @@ jobs:
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
+          curl -sS -L -o /dev/null --max-time 8 -w "ddg_http=%{http_code} ddg_time=%{time_total}\\n" https://duckduckgo.com/email/ || true
           set +e
-          xvfb-run -a node src/cli.js --count 1 --browser --gap 8000 2>&1 | tee error.log
+          timeout --signal=TERM --kill-after=10 180 xvfb-run -a node src/cli.js --count 1 --browser --gap 8000 2>&1 | tee error.log
           status=${PIPESTATUS[0]}
           {
             echo "workflow=mint-keys"
