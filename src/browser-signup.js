@@ -4,7 +4,9 @@ const DEBUG = process.env.DEBUG_DIAGNOSTICS === '1';
 const fs = require('fs');
 const crypto = require('crypto');
 
-const SIGNUP_URL = 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
+const SIGNUP_URL = (typeof process.env.SIGNUP_URL === 'string' && process.env.SIGNUP_URL.trim())
+  ? process.env.SIGNUP_URL.trim()
+  : 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
 const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
 
 function sleep(ms) {
@@ -1171,7 +1173,9 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if (/lemonsqueezy\.com\/affiliates|googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
+    console.log('[1min] navStartUrl=' + SIGNUP_URL);
     await page.goto(SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    console.log('[1min] navLoadedUrl=' + page.url());
     await closeOnboardingBeforeSignup(page);
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-1min-before-signup.png', fullPage: false }).catch(() => {});
 
@@ -1386,6 +1390,34 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       if (req.method() === 'POST' && /\/auth\/signup(?:\?|$)/i.test(req.url())) {
         const item = { number: signupRequests.length + 1, at: new Date().toISOString(), method: req.method(), url: req.url() };
         signupRequests.push(item);
+        const meta = {};
+        const collectRefMeta = (value, prefix = '') => {
+          if (Array.isArray(value)) {
+            value.forEach((entry, index) => collectRefMeta(entry, prefix + '[' + index + ']'));
+          } else if (value && typeof value === 'object') {
+            for (const [key, entry] of Object.entries(value)) {
+              const name = prefix ? prefix + '.' + key : key;
+              if (/ref|aff/i.test(key)) {
+                meta[name] = entry == null || ['string', 'number', 'boolean'].includes(typeof entry)
+                  ? entry
+                  : JSON.stringify(entry);
+              } else {
+                collectRefMeta(entry, name);
+              }
+            }
+          }
+        };
+        try {
+          const postData = req.postData() || '';
+          if (postData) {
+            try {
+              collectRefMeta(JSON.parse(postData));
+            } catch {
+              collectRefMeta(Object.fromEntries(new URLSearchParams(postData)));
+            }
+          }
+        } catch {}
+        console.log('[1min] signupRequestMeta=' + JSON.stringify(meta));
         console.log('[debug] signup request:', JSON.stringify({ number: item.number, at: item.at, method: item.method, url: item.url }));
       }
     };
@@ -1410,6 +1442,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
     if (signupSubmitInFlight) throw new Error('Sign Up submit already in flight; duplicate click blocked');
     signupSubmitInFlight = true;
+    console.log('[1min] signupPageUrl=' + page.url());
     if (!submitInfo.disabled && submitInfo.box && submitInfo.box.width > 0 && submitInfo.box.height > 0) {
       const sx = submitInfo.box.x + submitInfo.box.width / 2;
       const sy = submitInfo.box.y + submitInfo.box.height / 2;

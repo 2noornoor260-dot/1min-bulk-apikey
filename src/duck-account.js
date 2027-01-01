@@ -952,10 +952,14 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     return { ready, waitedMs: Date.now() - waitStartedAt, reason: ready ? 'generator-ready' : 'timeout' };
   };
   if (activationReason === 'welcome-next-visible' && activationState.page) {
-    const nextClicked = await clickText(activationState.page, /^Next$/i, { timeoutMs: 1500, required: false });
+    const clickStartedAt = Date.now();
+    const nextClicked = await clickText(activationState.page, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
+    const clickElapsedMs = Date.now() - clickStartedAt;
+    console.log('[ddg-mail] welcome-next-click method=clickText-fallback ok=' + nextClicked
+      + ' urlAfter=' + activationState.page.url() + ' elapsedMs=' + clickElapsedMs);
     if (nextClicked) {
       afterActivationNextClicked = true;
-      const afterNext = await waitForGeneratorReady(5000);
+      const afterNext = await waitForGeneratorReady(3000);
       console.log('[ddg-mail] afterNextWait waitedMs=' + afterNext.waitedMs + ' reason=' + afterNext.reason);
       generatorReady = afterNext.ready;
     }
