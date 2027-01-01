@@ -15,12 +15,12 @@ prompts = duck_prompts + other_prompts
 out = []
 with torch.no_grad():
     text = processor(text=prompts, return_tensors="pt", padding=True)
-    text_features = model(**text).text_embeds
+    text_features = model.text_projection(model.text_model(input_ids=text.input_ids, attention_mask=text.attention_mask).pooler_output)
     text_features = text_features / text_features.norm(dim=-1, keepdim=True)
     for i, item in enumerate(data):
         image = Image.open(io.BytesIO(base64.b64decode(item))).convert("RGB")
         inp = processor(images=image, return_tensors="pt")
-        image_features = model(**inp).image_embeds
+        image_features = model.visual_projection(model.vision_model(pixel_values=inp.pixel_values).pooler_output)
         image_features = image_features / image_features.norm(dim=-1, keepdim=True)
         logits = (image_features @ text_features.T)[0] * 100
         probs = logits.softmax(dim=0).tolist()
