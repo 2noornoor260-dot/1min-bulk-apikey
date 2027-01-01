@@ -1578,10 +1578,10 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
           const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
           const text = document.body ? document.body.innerText : '';
           return !modal && (/Workspace|AI Circle/i.test(text) || Object.keys(localStorage || {}).some((k) => /token|auth|session/i.test(k)));
-        }, { timeout: 15000 }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 2000));
+        }, { timeout: 2000 }).catch(() => {});
         const cookies = await page.context().cookies(['https://app.1min.ai', 'https://api.1min.ai']);
         const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
+        const keyStart = Date.now();
         const keyResp = await fetch(keyEndpoint, {
           method: 'POST',
           headers: {
@@ -1591,9 +1591,11 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
           },
           body: '{}',
           redirect: 'follow',
+          signal: AbortSignal.timeout(5000),
         });
+        const keyMs = Date.now() - keyStart;
         const keyText = await keyResp.text();
-        keyResult = { status: keyResp.status, text: keyText.slice(0, 500) };
+        keyResult = { status: keyResp.status, text: keyText.slice(0, 500), keyMs };
         console.log('[key] keyHttpStatus=' + keyResp.status + (keyResp.status >= 300 ? ' failureErrorText=' + keyText.slice(0, 200) : ''));
       } catch (err) {
         keyFailure = err && err.message ? err.message : String(err);
