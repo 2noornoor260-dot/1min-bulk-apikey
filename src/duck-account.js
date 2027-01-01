@@ -855,7 +855,16 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     + ' code=' + Boolean(confirmation.confirmation.code));
   if (confirmation.confirmation.url) {
     console.log('[ddg-mail] activation=opening-link same-context');
-    await page.goto(confirmation.confirmation.url, { waitUntil: 'commit', timeout: timeoutMs });
+    console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-goto-start');
+    let activationGotoError = null;
+    try {
+      await page.goto(confirmation.confirmation.url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    } catch (error) {
+      activationGotoError = error;
+    }
+    console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-goto-end'
+      + (activationGotoError ? ' error=' + String(activationGotoError.message || activationGotoError).slice(0, 180) : ' status=loaded'));
+    if (activationGotoError) throw activationGotoError;
   } else if (confirmation.confirmation.code) {
     console.log('[ddg-mail] activation=entering-passphrase');
     await fillInput(page, confirmation.confirmation.code, 'passphrase|one.?time|verification|otp|code');
@@ -865,16 +874,20 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   } else {
     throw new Error('DropMail DuckDuckGo confirmation had no safe link or passphrase');
   }
-  await page.waitForFunction(() => {
+  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-wait-ready');
+  const activationReady = await page.waitForFunction(() => {
     const text = document.body ? document.body.innerText : '';
     return /Private Duck Address Generator/i.test(text)
       || [...document.querySelectorAll('button,a,[role="button"]')].some((el) =>
         /Generate Private Duck Address/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()));
-  }, { timeout: 1500, polling: 200 }).catch(() => {});
+  }, { timeout: 1500, polling: 200 }).then(() => true).catch(() => false);
+  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + activationReady);
   await checkForRateLimit(page);
   if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
   for (let step = 0; step < 6; step++) {
+    const before = await duckPageSnapshot(page);
+    const beforePages = page.context().pages().length;
     const textNow = await bodyText(page);
     if (!/is yours!|welcome|email protection|let's get started/i.test(textNow)) break;
     let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
