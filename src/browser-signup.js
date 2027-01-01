@@ -1218,14 +1218,9 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
     else console.log('[debug] onboarding: not found');
 
-    await page.evaluate(() => {
-      const visible = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
-      for (const el of [...document.querySelectorAll('[role="dialog"], .ant-modal, .modal, [class*="workspace" i]')]) {
-        if (!visible(el)) continue;
-        const close = [...el.querySelectorAll('button,[role="button"],a')].find((x) => /close|dismiss|×|cancel|got it/i.test((x.innerText || x.textContent || x.getAttribute('aria-label') || '').trim()));
-        if (close) close.click();
-      }
-    }).catch(() => {});
+    const modalAfterFill = await page.locator('[role="dialog"], .ant-modal, .modal').count().catch(() => 0);
+    console.log('[debug] modalAfterFillVisible=' + Boolean(modalAfterFill));
+    if (!modalAfterFill) throw new Error('Sign Up modal disappeared after filling form');
     console.log('[step] locating I am human in modal (waiting up to 15s)');
     const humanStart = Date.now();
     let human = await locateHumanCheckbox(page);
