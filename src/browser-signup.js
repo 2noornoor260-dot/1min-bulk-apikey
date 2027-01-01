@@ -1564,7 +1564,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
           return !modal && (/Workspace|AI Circle/i.test(text) || Object.keys(localStorage || {}).some((k) => /token|auth|session/i.test(k)));
         }, { timeout: 15000 }).catch(() => {});
         await new Promise((r) => setTimeout(r, 2000));
-        const cookies = await page.cookies();
+        const cookies = await page.context().cookies(['https://app.1min.ai', 'https://api.1min.ai']);
         const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
         const keyResp = await fetch(keyEndpoint, {
           method: 'POST',
@@ -1593,6 +1593,15 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       if (!key) {
         console.log('[key] primary Node request did not yield a key; trying UI fallback');
         try {
+          await page.evaluate(() => {
+            const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const st=getComputedStyle(e); return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden'; };
+            for (const el of [...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner,[role="dialog"],.ant-modal,.modal')]) {
+              if (!visible(el)) continue;
+              const close = [...el.querySelectorAll('button,[role="button"],a')].find((x) => /close|dismiss|cancel|got it|×/i.test((x.innerText||x.textContent||x.getAttribute('aria-label')||'').trim()));
+              if (close) close.click();
+            }
+          }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 500));
           await page.evaluate(() => {
             const els = [...document.querySelectorAll('button,a,[role="button"]')].filter((e) => {
               const r = e.getBoundingClientRect();
