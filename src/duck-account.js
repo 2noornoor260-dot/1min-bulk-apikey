@@ -84,28 +84,33 @@ async function clickText(page, pattern, { timeoutMs = 20000, required = true } =
   return false;
 }
 
-async function fillInput(page, value, hints, { exclude = [] } = {}) {
-  const result = await page.evaluate(({ value, hints, exclude }) => {
-    const rx = new RegExp(hints, 'i');
-    const erx = exclude.length ? new RegExp(exclude.join('|'), 'i') : null;
-    const inputs = [...document.querySelectorAll('input,textarea')].filter((el) => {
-      if (!visibleInput(el)) return false;
-      const label = [el.type, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ');
-      return rx.test(label) && (!erx || !erx.test(label));
-    });
-    const input = inputs[0];
-    if (!input) return false;
-    const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-    return true;
-  }, { value, hints, exclude });
+async function fillInput(page, value, hints, { exclude = [], timeoutMs = 20000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let result = false;
+  while (Date.now() < deadline) {
+    result = await page.evaluate(({ value, hints, exclude }) => {
+      const rx = new RegExp(hints, 'i');
+      const erx = exclude.length ? new RegExp(exclude.join('|'), 'i') : null;
+      const inputs = [...document.querySelectorAll('input,textarea')].filter((el) => {
+        if (!visibleInput(el)) return false;
+        const label = [el.type, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ');
+        return rx.test(label) && (!erx || !erx.test(label));
+      });
+      const input = inputs[0];
+      if (!input) return false;
+      const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      return true;
+    }, { value, hints, exclude });
+    if (result) return true;
+    await sleep(300);
+  }
   if (!result) {
     await logDuckPage(page, 'input not found: ' + hints);
     throw new Error('DuckDuckGo input not found: ' + hints);
   }
-  return true;
 }
 
 async function clickContinue(page) {
