@@ -41,12 +41,15 @@ jobs:
           path: |
             ~/.cache/huggingface
             ~/.cache/pip
+            ~/.cache/ms-playwright
+            node_modules
           key: duck-clip-${{ runner.os }}-vit-base-patch32-v1
 
       - name: Install local CPU duck classifier
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install torch transformers pillow
+          export HF_HUB_OFFLINE=0
 
       - name: Download official DuckDuckGo Privacy Essentials extension
         env:
@@ -84,6 +87,8 @@ jobs:
 
       - name: Mint one diagnostic account
         env:
+          DEBUG_DIAGNOSTICS: '0'
+          HF_HUB_OFFLINE: '1'
           DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
           SOLVER_VLM_URL: ${{ secrets.SOLVER_VLM_URL }}
