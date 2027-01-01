@@ -116,15 +116,18 @@ async function createOrReuseDuckAddress(mailClient, session, usedPrivateAddresse
 }
 
 async function create1minAccount({ mailClient, session, usedPrivateAddresses, index, allowLegacyFallback = false }) {
+  const totalStart = Date.now();
   if (!BROWSER) throw new Error('Test flow requires --browser to preserve the Tencent Sign Up/Log In checks');
   const signupStartedAt = Date.now();
   const ddg = await createOrReuseDuckAddress(mailClient, session, usedPrivateAddresses, { allowLegacyFallback });
+  const ddgMs = Date.now() - totalStart;
   const email = ddg.email;
   const userName = randName();
   const teamName = randName();
   const { browserSignup, browserLoginAndMint } = require('./browser-signup');
 
   const signup = await browserSignup({ email, userName, teamName });
+  const signupMs = Date.now() - totalStart - ddgMs;
   if (signup.status === 409 && /ACCOUNT_ALREADY_EXISTS|EMAIL_ALREADY_EXISTS/i.test(signup.text || '')) {
     throw new Error('1min.ai signup returned an existing-account response');
   }
@@ -140,6 +143,7 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
 
   const password = await poll1minPassword(mailClient, session, [email], signupStartedAt);
   const loginResult = await browserLoginAndMint({ email, password });
+  const loginMs = Date.now() - totalStart - ddgMs - signupMs;
   console.log('[login] browserLoginStatus=' + loginResult.loginStatus + ' keyHttpStatus=' + loginResult.keyStatus + ' keyCreated=' + Boolean(loginResult.key));
   if (!loginResult.key) throw new Error('1min.ai key creation returned no key');
 
@@ -152,6 +156,8 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
   if (gate.status !== 200 || !msg || !(msg.content || msg.reasoning_content)) {
     throw new Error('1min.ai chat gate HTTP ' + gate.status);
   }
+  const totalMs = Date.now() - totalStart;
+  console.log('[profile] ddgMs=' + ddgMs + ' clipMs=embedded dropmailMs=embedded signupMs=' + signupMs + ' loginMs=' + loginMs + ' keyMs=embedded totalMs=' + totalMs);
   return { email, key: loginResult.key, teamId: loginResult.teamId, box: session.id, index };
 }
 
