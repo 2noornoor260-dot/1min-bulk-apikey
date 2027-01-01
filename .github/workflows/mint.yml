@@ -2,6 +2,11 @@
 name: mint-keys
 
 on:
+  push:
+    branches:
+      - Test
+    paths:
+      - src/duck-account.js
   workflow_dispatch:
     inputs:
       count:
@@ -112,6 +117,7 @@ jobs:
             ddg-debug.png
             ddg-after-click.png
             ddg-after-continue.png
+            debug-duck-after-continue.png
             ddg-otp-after.png
             debug-duck-captcha.png
             debug-duck-page.png

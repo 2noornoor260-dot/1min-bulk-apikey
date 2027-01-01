@@ -119,6 +119,150 @@ async function clickContinue(page) {
   return clickText(page, /^Continue$/i);
 }
 
+async function fillChooseAddressInputs(page, duckName, dropAddress, { timeoutMs = 20000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastDetails = [];
+  while (Date.now() < deadline) {
+    const result = await page.evaluate(({ duckName, dropAddress }) => {
+      const isVisible = (el) => {
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+      };
+      const visible = [...document.querySelectorAll('input,textarea')].filter(isVisible);
+      const details = visible.map((el, index) => {
+        const box = el.getBoundingClientRect();
+        return {
+          index,
+          type: el.getAttribute('type') || el.tagName.toLowerCase(),
+          name: el.getAttribute('name') || '',
+          id: el.id || '',
+          placeholder: el.getAttribute('placeholder') || '',
+          ariaLabel: el.getAttribute('aria-label') || '',
+          box: { x: box.x, y: box.y, width: box.width, height: box.height },
+        };
+      });
+      const metadata = (el) => [
+        el.getAttribute('type'), el.getAttribute('name'), el.id,
+        el.getAttribute('placeholder'), el.getAttribute('aria-label'),
+      ].filter(Boolean).join(' ');
+      const nearbyText = (el) => {
+        let node = el;
+        let text = '';
+        for (let depth = 0; node && depth < 5; depth++, node = node.parentElement) {
+          text += ' ' + (node.innerText || node.textContent || '');
+        }
+        return text.replace(/\s+/g, ' ');
+      };
+      const pick = (pattern, exclude) => visible.find((el) => {
+        const searchable = metadata(el) + ' ' + nearbyText(el);
+        return pattern.test(searchable) && (!exclude || !exclude.test(searchable));
+      });
+      const duck = pick(/duck address|@duck\.com|create a unique duck address/i) || visible[0];
+      const drop = pick(/email address|forward your email|verification email/i, /duck address|@duck\.com/i)
+        || visible.find((el) => el !== duck && /email|mail/i.test(metadata(el)))
+        || visible.find((el) => el !== duck)
+        || visible[1];
+      const setValue = (el, value) => {
+        if (!el) return false;
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+        return el.value === value;
+      };
+      const duckIndex = duck ? visible.indexOf(duck) : -1;
+      const dropIndex = drop ? visible.indexOf(drop) : -1;
+      return {
+        details,
+        duckIndex,
+        dropIndex,
+        duckFilled: setValue(duck, duckName),
+        dropFilled: setValue(drop, dropAddress),
+      };
+    }, { duckName, dropAddress }).catch(() => null);
+    if (result) {
+      lastDetails = result.details || [];
+      console.log('[ddg-form] visibleInputs=' + JSON.stringify(lastDetails));
+      console.log('[ddg-form] chooseAddress=' + JSON.stringify({
+        duckIndex: result.duckIndex,
+        dropIndex: result.dropIndex,
+        duckFilled: result.duckFilled,
+        dropFilled: result.dropFilled,
+      }));
+      if (result.duckFilled && result.dropFilled) return result;
+    }
+    await sleep(300);
+  }
+  await logDuckPage(page, 'choose-address inputs not filled; visibleInputs=' + JSON.stringify(lastDetails));
+  throw new Error('DuckDuckGo choose-address inputs could not be filled');
+}
+
+async function clickContinueAndDiagnose(page) {
+  const before = await duckPageSnapshot(page);
+  const beforePages = page.context().pages().length;
+  const details = await page.evaluate(() => {
+    const visible = (el) => {
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+    };
+    const hit = [...document.querySelectorAll('button,a,[role="button"]')].find((el) =>
+      visible(el) && /^Continue$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()));
+    if (!hit) return null;
+    const box = hit.getBoundingClientRect();
+    return {
+      tag: hit.tagName,
+      text: (hit.innerText || hit.textContent || '').replace(/\s+/g, ' ').trim(),
+      disabled: Boolean(hit.disabled || hit.getAttribute('aria-disabled') === 'true'),
+      href: hit.getAttribute('href'),
+      box: { x: box.x, y: box.y, width: box.width, height: box.height },
+      outerHTML: hit.outerHTML.slice(0, 1200),
+    };
+  }).catch(() => null);
+  console.log('[ddg-continue] matched=' + JSON.stringify(details));
+  if (!details) {
+    await logDuckPage(page, 'Continue button not found after choose-address');
+    throw new Error('DuckDuckGo Continue button not found after choose-address');
+  }
+  let locatorError = '';
+  try {
+    const locator = page.locator('button,a,[role="button"]').filter({ hasText: /^Continue$/i }).first();
+    await locator.click({ timeout: 15000 });
+  } catch (error) {
+    locatorError = error.message;
+    console.error('[ddg-continue] locator.click failed=' + locatorError);
+  }
+  await sleep(1200);
+  let after = await duckPageSnapshot(page);
+  let afterPages = page.context().pages().length;
+  let changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
+  if (!changed) {
+    const box = details.box;
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    console.log('[ddg-continue] mouseFallback=' + JSON.stringify(point));
+    await page.mouse.click(point.x, point.y);
+    await sleep(1500);
+    after = await duckPageSnapshot(page);
+    afterPages = page.context().pages().length;
+    changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
+  }
+  await page.screenshot({ path: 'debug-duck-after-continue.png', fullPage: false }).catch(() => {});
+  console.log('[ddg-continue] after=' + JSON.stringify({
+    beforeUrl: before.url,
+    afterUrl: after.url,
+    urlChanged: before.url !== after.url,
+    textChanged: before.text !== after.text,
+    pagesBefore: beforePages,
+    pagesAfter: afterPages,
+    changed,
+    locatorError,
+    text: after.text,
+  }));
+  return changed;
+}
+
 async function duckPageSnapshot(page) {
   return {
     url: page.url(),
@@ -421,9 +565,8 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   await openDuckEmail(page, timeoutMs);
   await advanceDuckWelcome(page);
   await checkForRateLimit(page);
-  await fillInput(page, duckAddress, 'duck address|username|@duck\.com');
-  await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
-  await clickContinue(page);
+  await fillChooseAddressInputs(page, duckName, dropAddress);
+  await clickContinueAndDiagnose(page);
   await handleDuckCaptcha(page, timeoutMs);
   await checkForRateLimit(page);
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
