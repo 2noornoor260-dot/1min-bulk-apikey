@@ -88,5 +88,6 @@ jobs:
             ddg-after-continue.png
             ddg-otp-after.png
             debug-duck-captcha.png
+            debug-duck-page.png
             keys.txt
           if-no-files-found: ignore
