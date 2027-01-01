@@ -1,4 +1,5 @@
 'use strict';
+const DEBUG = process.env.DEBUG_DIAGNOSTICS === '1';
 
 const fs = require('fs');
 const os = require('os');
@@ -250,7 +251,7 @@ async function clickContinueAndDiagnose(page) {
     afterPages = page.context().pages().length;
     changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
   }
-  await page.screenshot({ path: 'debug-duck-after-continue.png', fullPage: false }).catch(() => {});
+  if (DEBUG) await page.screenshot({ path: 'debug-duck-after-continue.png', fullPage: false }).catch(() => {});
   console.log('[ddg-continue] after=' + JSON.stringify({
     beforeUrl: before.url,
     afterUrl: after.url,
@@ -313,7 +314,7 @@ async function clickNextIfPresent(page) {
         changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
       }
     }
-    await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
+    if (DEBUG) await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
     console.log('[ddg-next] after=' + JSON.stringify({
       beforeUrl: before.url,
       afterUrl: after.url,
@@ -564,7 +565,7 @@ async function solveDuckGridCaptcha(page) {
   let result;
   try {
     result = await classifyDuckTilesLocal(images);
-    if (process.env.DEBUG_DIAGNOSTICS === '1') console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores));
+    if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores));
   } catch (localError) {
     console.log('[ddg-captcha] classifier=local-unavailable reason=' + String(localError.message || localError));
     console.log('[ddg-vlm] vlmUrlSet=' + Boolean(String(process.env.SOLVER_VLM_URL || '').trim()) + ' vlmKeySet=' + Boolean(String(process.env.SOLVER_VLM_KEY || '').trim()) + ' vlmModelSet=' + Boolean(String(process.env.SOLVER_VLM_MODEL || '').trim()));
@@ -610,7 +611,7 @@ async function solveDuckGridCaptcha(page) {
   const afterText = await bodyText(page);
   console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
   if (/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(afterText)) {
-    if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
     console.log('[ddg-captcha] result=second-round-or-still-visible');
   }
   return true;
@@ -721,7 +722,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await clickContinueAndDiagnose(page);
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
   await sleep(700);
-  await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
+  if (DEBUG) await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
   await waitForSignupResponse(signupState, 10000);
   if (signupState.captchaRequired) {
     await logCaptchaDiagnostics(page.context(), 'HTTP 401 rc after review');
@@ -758,7 +759,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   }
   await sleep(1500);
   await checkForRateLimit(page);
-  await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
+  if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
   for (let step = 0; step < 6; step++) {
     const textNow = await bodyText(page);
