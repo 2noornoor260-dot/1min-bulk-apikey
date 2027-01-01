@@ -35,6 +35,19 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
 
+      - name: Cache local duck classifier model
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/pip
+          key: duck-clip-${{ runner.os }}-vit-base-patch32-v1
+
+      - name: Install local CPU duck classifier
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install torch transformers pillow
+
       - name: Download official DuckDuckGo Privacy Essentials extension
         env:
           DDG_EXTENSION_ID: bkdgflcldnnnapblkhphbgpggdiikppg
