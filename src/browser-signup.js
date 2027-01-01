@@ -1231,11 +1231,45 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     const modalAfterFill = await page.locator('[role="dialog"], .ant-modal, .modal').count().catch(() => 0);
     console.log('[debug] modalAfterFillVisible=' + Boolean(modalAfterFill));
     if (!modalAfterFill) throw new Error('Sign Up modal disappeared after filling form');
+    const dismissLateHumanOverlays = async () => {
+      const overlays = await page.evaluate(() => {
+        const visible = (el) => {
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
+        };
+        const containsCaptcha = (root) => {
+          const nodes = [...root.querySelectorAll('*')];
+          return nodes.some((el) => el.matches('.tencent-captcha-dy__robot-left-checkBox')
+            || (el.shadowRoot && containsCaptcha(el.shadowRoot)));
+        };
+        const workspaceTour = /Workspace Management/i.test(document.body ? document.body.innerText : '');
+        const isSignupForm = (modal) => Boolean(modal.querySelector('input[type="email"],input[type="password"]'));
+        let modalClosed = false;
+        for (const modal of [...document.querySelectorAll('.ant-modal')].filter(visible)) {
+          if (containsCaptcha(modal) || isSignupForm(modal)) continue;
+          const close = modal.querySelector('.ant-modal-close,[aria-label*="close" i],[title*="close" i],button[class*="close" i]');
+          if (close) { close.click(); modalClosed = true; }
+        }
+        return { workspaceTour, modalClosed };
+      }).catch(() => ({ workspaceTour: false, modalClosed: false }));
+      if (overlays.workspaceTour) await dismissOnboarding(page).catch(() => {});
+      if (overlays.modalClosed) {
+        await page.waitForFunction(() => ![...document.querySelectorAll('.ant-modal')].some((el) => {
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          const signupForm = el.querySelector('input[type="email"],input[type="password"]');
+          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && !signupForm;
+        }), null, { timeout: 1000, polling: 100 }).catch(() => {});
+      }
+    };
+
     console.log('[step] locating I am human in modal (waiting up to 15s)');
     const humanStart = Date.now();
     let human = await locateHumanCheckbox(page);
     while (!human.found && Date.now() - humanStart < 15000) {
       await new Promise((r) => setTimeout(r, 500));
+      await dismissLateHumanOverlays();
       human = await locateHumanCheckbox(page);
     }
     console.log('[debug] I am human wait ms:', Date.now() - humanStart);
@@ -1270,7 +1304,23 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       const count = await checkbox.count().catch(() => 0);
       if (count > 0 && await checkbox.isVisible().catch(() => false)) {
         console.log('[step] clicking I am human via locator.click()');
-        await checkbox.click({ timeout: 10000 });
+        try {
+          await checkbox.click({ timeout: 4000 });
+        } catch (error) {
+          console.log('[step] I am human locator.click failed: ' + error.message);
+          await dismissLateHumanOverlays();
+          const box = await checkbox.boundingBox().catch(() => null);
+          const visible = await checkbox.isVisible().catch(() => false);
+          if (!visible || !box || box.width <= 0 || box.height <= 0) {
+            throw new Error('I am human checkbox not visible after closing late overlays; first click error: ' + error.message);
+          }
+          try {
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          } catch (retryError) {
+            console.log('[step] I am human coordinate retry failed: ' + retryError.message);
+            throw retryError;
+          }
+        }
       } else {
         throw new Error('I am human checkbox locator not visible');
       }

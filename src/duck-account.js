@@ -875,17 +875,27 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     throw new Error('DropMail DuckDuckGo confirmation had no safe link or passphrase');
   }
   console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-wait-ready');
+  const activationWaitStartedAt = Date.now();
   const activationReady = await page.waitForFunction(() => {
     const text = document.body ? document.body.innerText : '';
-    return /Private Duck Address Generator/i.test(text)
-      || [...document.querySelectorAll('button,a,[role="button"]')].some((el) =>
-        /Generate Private Duck Address/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()));
-  }, { timeout: 1500, polling: 200 }).then(() => true).catch(() => false);
-  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + activationReady);
+    if (/Private Duck Address Generator/i.test(text)) return 'generator-text';
+    if (/Autofill enabled/i.test(text)) return 'autofill-enabled';
+    const generateVisible = [...document.querySelectorAll('button,a,[role="button"]')].some((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+        && /Generate Private Duck Address/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+    });
+    return generateVisible ? 'generate-button' : false;
+  }, null, { timeout: 6000, polling: 150 }).then((handle) => handle.jsonValue()).catch(() => '');
+  const activationWaitedMs = Date.now() - activationWaitStartedAt;
+  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + Boolean(activationReady)
+    + ' waitedMs=' + activationWaitedMs + ' reason=' + (activationReady || 'timeout'));
   await checkForRateLimit(page);
   if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
-  for (let step = 0; step < 6; step++) {
+  if (!activationReady) {
+    for (let step = 0; step < 6; step++) {
     const before = await duckPageSnapshot(page);
     const beforePages = page.context().pages().length;
     const textNow = await bodyText(page);
@@ -906,10 +916,11 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
         return true;
       }).catch(() => false);
     }
-    if (!clicked) break;
-    afterActivationNextClicked = true;
-    await waitForDuckPageChange(page, { ...before, pages: beforePages });
-    if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
+      if (!clicked) break;
+      afterActivationNextClicked = true;
+      await waitForDuckPageChange(page, { ...before, pages: beforePages });
+      if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
+    }
   }
   console.log('[ddg-mail] afterActivationNextClicked=' + afterActivationNextClicked);
   console.log('[ddg-mail] afterActivation text=' + (await bodyText(page)).slice(0, 500));
