@@ -1166,7 +1166,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
-    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); if (['media','font'].includes(type) || /lemonsqueezy\.com\/affiliates|intercom|crisp|googletagmanager|google-analytics|analytics/i.test(u)) return route.abort(); if (type === 'image' && !/captcha|turing/i.test(u)) return route.abort(); return route.continue(); });
+    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if (/lemonsqueezy\.com\/affiliates|googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
     await page.goto(SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
@@ -1174,10 +1174,23 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-1min-before-signup.png', fullPage: false }).catch(() => {});
 
     console.log('[step] clicking signup');
-    await page.evaluate(() => {
-      const b = [...document.querySelectorAll('button,a')].find((e) => /sign ?up/i.test(e.textContent || ''));
-      if (b) b.click();
-    });
+    let signupModalVisible = false;
+    for (let attempt = 0; attempt < 2 && !signupModalVisible; attempt++) {
+      await page.evaluate(() => {
+        const tours = [...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')];
+        for (const tour of tours) {
+          const close = tour.querySelector('.ant-tour-close,[data-ai-onboarding-close="1"],button[aria-label*="close" i]');
+          if (close) close.click();
+        }
+      }).catch(() => {});
+      await page.waitForFunction(() => ![...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; }), { timeout: 5000 }).catch(() => {});
+      await page.evaluate(() => {
+        const b = [...document.querySelectorAll('button,a,[role="button"]')].find((e) => /sign ?up/i.test((e.textContent || '').replace(/\s+/g,' ')));
+        if (b) b.click();
+      }).catch(() => {});
+      signupModalVisible = await page.waitForFunction(() => Boolean(document.querySelector('[role="dialog"], .ant-modal, .modal')) && document.querySelectorAll('input').length >= 3, { timeout: 5000 }).then(() => true).catch(() => false);
+    }
+    if (!signupModalVisible) throw new Error('Sign Up modal did not appear after onboarding close/retry');
     console.log('[step] waiting inputs');
     await page.waitForFunction(() => ![...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; }), { timeout: 10000 }).catch(() => {});
     await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 20000 });
