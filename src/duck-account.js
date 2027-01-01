@@ -730,8 +730,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     matcher: ({ text, html }) => /duckduckgo|duck address|confirm|verify|passphrase|one-time/i.test(text) ? { confirmation: extractConfirmation(text, html) } : null,
   });
   console.log('[ddg-mail] polling received url=' + Boolean(confirmation.confirmation.url)
-    + ' code=' + Boolean(confirmation.confirmation.code)
-    + ' raw=' + JSON.stringify(confirmation.confirmation.rawText || '').slice(0, 500));
+    + ' code=' + Boolean(confirmation.confirmation.code));
   if (confirmation.confirmation.url) {
     console.log('[ddg-mail] activation=opening-link same-context');
     await page.goto(confirmation.confirmation.url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
