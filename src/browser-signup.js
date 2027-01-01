@@ -1155,7 +1155,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       '--window-size=1280,900',
       '--hide-scrollbars',
       '--mute-audio',
-      '--no-first-run',
+      '--no-first-run','--disable-background-networking','--disable-extensions-http-throttling','--disable-gpu-sandbox',
     ],
   });
   let page;
@@ -1166,11 +1166,12 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
+    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); if (['media','font'].includes(type) || /lemonsqueezy\.com\/affiliates|intercom|crisp|googletagmanager|google-analytics|analytics/i.test(u)) return route.abort(); if (type === 'image' && !/captcha|turing/i.test(u)) return route.abort(); return route.continue(); });
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
-    await page.goto(SIGNUP_URL, { waitUntil: 'networkidle', timeout: timeoutMs });
+    await page.goto(SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     await closeOnboardingBeforeSignup(page);
-    await page.screenshot({ path: 'debug-1min-before-signup.png', fullPage: false }).catch(() => {});
+    if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-1min-before-signup.png', fullPage: false }).catch(() => {});
 
     console.log('[step] clicking signup');
     await page.evaluate(() => {
@@ -1210,7 +1211,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       };
     }, { email, userName, teamName, ref: REFERRER_ID });
     console.log('[debug] filled:', JSON.stringify(filledInfo));
-    await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
+    if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
 
     await new Promise((r) => setTimeout(r, 2000));
     console.log('[step] closing onboarding if present');
