@@ -1223,6 +1223,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] filled:', JSON.stringify(filledInfo));
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
 
+    await new Promise((r) => setTimeout(r, 2000));
     console.log('[step] closing onboarding if present');
     const onboarding = await dismissOnboarding(page);
     if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
@@ -1231,45 +1232,11 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     const modalAfterFill = await page.locator('[role="dialog"], .ant-modal, .modal').count().catch(() => 0);
     console.log('[debug] modalAfterFillVisible=' + Boolean(modalAfterFill));
     if (!modalAfterFill) throw new Error('Sign Up modal disappeared after filling form');
-    const dismissLateHumanOverlays = async () => {
-      const overlays = await page.evaluate(() => {
-        const visible = (el) => {
-          const r = el.getBoundingClientRect();
-          const s = getComputedStyle(el);
-          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden';
-        };
-        const containsCaptcha = (root) => {
-          const nodes = [...root.querySelectorAll('*')];
-          return nodes.some((el) => el.matches('.tencent-captcha-dy__robot-left-checkBox')
-            || (el.shadowRoot && containsCaptcha(el.shadowRoot)));
-        };
-        const workspaceTour = /Workspace Management/i.test(document.body ? document.body.innerText : '');
-        const isSignupForm = (modal) => Boolean(modal.querySelector('input[type="email"],input[type="password"]'));
-        let modalClosed = false;
-        for (const modal of [...document.querySelectorAll('.ant-modal')].filter(visible)) {
-          if (containsCaptcha(modal) || isSignupForm(modal)) continue;
-          const close = modal.querySelector('.ant-modal-close,[aria-label*="close" i],[title*="close" i],button[class*="close" i]');
-          if (close) { close.click(); modalClosed = true; }
-        }
-        return { workspaceTour, modalClosed };
-      }).catch(() => ({ workspaceTour: false, modalClosed: false }));
-      if (overlays.workspaceTour) await dismissOnboarding(page).catch(() => {});
-      if (overlays.modalClosed) {
-        await page.waitForFunction(() => ![...document.querySelectorAll('.ant-modal')].some((el) => {
-          const r = el.getBoundingClientRect();
-          const s = getComputedStyle(el);
-          const signupForm = el.querySelector('input[type="email"],input[type="password"]');
-          return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && !signupForm;
-        }), null, { timeout: 1000, polling: 100 }).catch(() => {});
-      }
-    };
-
     console.log('[step] locating I am human in modal (waiting up to 15s)');
     const humanStart = Date.now();
     let human = await locateHumanCheckbox(page);
     while (!human.found && Date.now() - humanStart < 15000) {
       await new Promise((r) => setTimeout(r, 500));
-      await dismissLateHumanOverlays();
       human = await locateHumanCheckbox(page);
     }
     console.log('[debug] I am human wait ms:', Date.now() - humanStart);
@@ -1296,6 +1263,8 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       console.log('[debug] I am human: not found', JSON.stringify({ searchScope: human.searchScope, modalFound: human.modalFound, modalRect: human.modalRect, shadowHosts: human.shadowHosts }));
     }
 
+    let humanClicked = false;
+    let humanClickError = '';
     if (human.found) {
       if (DEBUG) await page.screenshot({ path: 'debug-before-human-click.png', fullPage: false }).catch(() => {});
       const modalBefore = await page.evaluate(() => ({ modalStillVisible: Boolean(document.querySelector('[role="dialog"], .ant-modal, .modal')), url: location.href, activeElement: document.activeElement?.outerHTML?.slice(0,300) || '' }));
@@ -1305,38 +1274,36 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       if (count > 0 && await checkbox.isVisible().catch(() => false)) {
         console.log('[step] clicking I am human via locator.click()');
         try {
-          await checkbox.click({ timeout: 4000 });
+          await checkbox.click({ timeout: 10000 });
+          humanClicked = true;
         } catch (error) {
-          console.log('[step] I am human locator.click failed: ' + error.message);
-          await dismissLateHumanOverlays();
-          const box = await checkbox.boundingBox().catch(() => null);
-          const visible = await checkbox.isVisible().catch(() => false);
-          if (!visible || !box || box.width <= 0 || box.height <= 0) {
-            throw new Error('I am human checkbox not visible after closing late overlays; first click error: ' + error.message);
-          }
-          try {
-            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-          } catch (retryError) {
-            console.log('[step] I am human coordinate retry failed: ' + retryError.message);
-            throw retryError;
-          }
+          humanClickError = error.message;
+          console.log('[step] I am human click failed: ' + error.message);
         }
       } else {
-        throw new Error('I am human checkbox locator not visible');
+        humanClickError = 'I am human checkbox locator not visible';
+        console.log('[step] ' + humanClickError);
       }
       if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-after-human-click.png', fullPage: false }).catch(() => {});
     } else {
       console.log('[debug] clicking I am human: skipped (not found)');
     }
 
-    await page.waitForFunction(() => {
-      const text = document.body ? document.body.innerText : '';
-      const checkboxVisible = [...document.querySelectorAll('.tencent-captcha-dy__robot-left-checkBox')].some((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
-      return /Slide to complete the puzzle|unavailable or expired|Retry security check/i.test(text) || !checkboxVisible;
-    }, { timeout: 3000, polling: 150 }).catch(() => {});
+    if (!human.found || !humanClicked) {
+      const noCaptchaInfo = await page.evaluate(() => {
+        const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
+        return {
+          url: location.href,
+          modalText: (modal ? (modal.innerText || '') : '').slice(0, 500),
+          iframeCount: document.querySelectorAll('iframe').length,
+        };
+      }).catch(() => ({ url: page.url(), modalText: '[unavailable]', iframeCount: page.frames().length - 1 }));
+      await page.screenshot({ path: 'debug-1min-no-captcha.png', fullPage: false }).catch(() => {});
+      console.log('[debug] I am human unavailable:', JSON.stringify({ ...noCaptchaInfo, clickError: humanClickError }));
+      throw new Error('step=wait-human-checkbox: I am human checkbox ' + (human.found ? 'was not clicked' : 'did not appear') + (humanClickError ? ': ' + humanClickError : ''));
+    }
+
+    await new Promise((r) => setTimeout(r, 3000));
     console.log('[debug] frames after click:', JSON.stringify(page.frames().map((f) => f.url())));
     const afterClick = await page.evaluate(() => {
       const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
@@ -1503,9 +1470,11 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
   const shot = async (name, fullPage = false) => { if (!DEBUG) return; try { if (DEBUG) await page.screenshot({ path: name, fullPage }); } catch {} };
 
   const closeTour = async () => {
-    await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
+    const first = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
+    await new Promise((r) => setTimeout(r, 400));
+    const second = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
     const visible = await page.evaluate(() => /Workspace Management/i.test(document.body ? document.body.innerText : ''));
-    tourDismissed = !visible;
+    tourDismissed = !visible && (Boolean(first.found && first.closed) || Boolean(second.found && second.closed) || !visible);
     console.log('[login] tourDismissed=' + tourDismissed);
     return !visible;
   };
@@ -1578,6 +1547,8 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       console.log('[login] openLoginDiagnostic=' + JSON.stringify(state));
       throw new Error('step=open-login-modal: Log In/Sign in control not found within 8000ms');
     }
+    await new Promise(r=>setTimeout(r,700));
+    await closeTour();
     await page.waitForFunction(()=>document.querySelectorAll('input[placeholder*="email" i],input[type="email"]').length>0&&document.querySelectorAll('input[type="password"]').length>0,{timeout:20000}).catch(()=>{throw new Error('step=wait-login-modal: modal Email/Password not found');});
     const filled=await fillModal();
     const state=await modalState();

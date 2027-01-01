@@ -876,21 +876,36 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   }
   console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-wait-ready');
   const activationWaitStartedAt = Date.now();
-  const activationReady = await page.waitForFunction(() => {
-    const text = document.body ? document.body.innerText : '';
-    if (/Private Duck Address Generator/i.test(text)) return 'generator-text';
-    if (/Autofill enabled/i.test(text)) return 'autofill-enabled';
-    const generateVisible = [...document.querySelectorAll('button,a,[role="button"]')].some((el) => {
-      const rect = el.getBoundingClientRect();
-      const style = getComputedStyle(el);
-      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
-        && /Generate Private Duck Address/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
-    });
-    return generateVisible ? 'generate-button' : false;
-  }, null, { timeout: 6000, polling: 150 }).then((handle) => handle.jsonValue()).catch(() => '');
+  const activationDeadline = activationWaitStartedAt + 8000;
+  let activationReady = false;
+  let activationReason = '';
+  let activationDiagnostics = [];
+  while (Date.now() <= activationDeadline && !activationReady) {
+    activationDiagnostics = [];
+    for (const activePage of page.context().pages()) {
+      if (activePage.isClosed()) continue;
+      const activeBodyText = await activePage.evaluate(() => document.body?.innerText || '').catch(() => '');
+      activationDiagnostics.push({ url: activePage.url(), bodyText: activeBodyText.slice(0, 700) });
+      const text = activeBodyText.toLowerCase();
+      if (text.includes('private duck address generator')) activationReason = 'generator-text';
+      else if (text.includes('generate private duck address')) activationReason = 'generate-button';
+      else if (text.includes('autofill enabled')) activationReason = 'autofill-enabled';
+      if (activationReason) {
+        activationReady = true;
+        break;
+      }
+    }
+    if (activationReady) break;
+    const remainingMs = activationDeadline - Date.now();
+    if (remainingMs <= 0) break;
+    await sleep(Math.min(150, remainingMs));
+  }
   const activationWaitedMs = Date.now() - activationWaitStartedAt;
-  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + Boolean(activationReady)
-    + ' waitedMs=' + activationWaitedMs + ' reason=' + (activationReady || 'timeout'));
+  console.log('[+' + (Date.now() - startedAt) + 'ms] [ddg-mail] activation-ready=' + activationReady
+    + ' waitedMs=' + activationWaitedMs + ' reason=' + (activationReason || 'timeout'));
+  if (!activationReady) {
+    console.log('[ddg-mail] activation-ready-timeout tabs=' + JSON.stringify(activationDiagnostics));
+  }
   await checkForRateLimit(page);
   if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
