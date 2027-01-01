@@ -1578,10 +1578,10 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
           const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
           const text = document.body ? document.body.innerText : '';
           return !modal && (/Workspace|AI Circle/i.test(text) || Object.keys(localStorage || {}).some((k) => /token|auth|session/i.test(k)));
-        }, { timeout: 2000 }).catch(() => {});
+        }, { timeout: 15000 }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 2000));
         const cookies = await page.context().cookies(['https://app.1min.ai', 'https://api.1min.ai']);
         const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
-        const keyStart = Date.now();
         const keyResp = await fetch(keyEndpoint, {
           method: 'POST',
           headers: {
@@ -1591,11 +1591,9 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
           },
           body: '{}',
           redirect: 'follow',
-          signal: AbortSignal.timeout(5000),
         });
-        const keyMs = Date.now() - keyStart;
         const keyText = await keyResp.text();
-        keyResult = { status: keyResp.status, text: keyText.slice(0, 500), keyMs };
+        keyResult = { status: keyResp.status, text: keyText.slice(0, 500) };
         console.log('[key] keyHttpStatus=' + keyResp.status + (keyResp.status >= 300 ? ' failureErrorText=' + keyText.slice(0, 200) : ''));
       } catch (err) {
         keyFailure = err && err.message ? err.message : String(err);
@@ -1666,7 +1664,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       const keyStatus = keyResult ? keyResult.status : null;
       console.log('[key] keyCreated=' + Boolean(key) + ' keyLength=' + (key ? key.length : 0) + ' keyHttpStatus=' + (keyStatus === null ? 'null' : keyStatus) + (keyFailure ? ' failureErrorText=' + keyFailure.slice(0, 200) : ''));
       if (!key) throw new Error('key creation failed: ' + (keyFailure || (keyResult ? keyResult.text.slice(0, 200) : 'no response')));
-      return{key,teamId,loginStatus:status,keyStatus};
+      return{key,teamId,loginStatus:status,keyStatus,keyMs:keyResult && keyResult.keyMs || 0};
     }finally{page.off('response',onResponse);}
   }catch(err){
     console.log('[login] tourDismissed='+tourDismissed+' captchaAppeared='+captchaAppeared+' captchaSolved='+captchaSolved+' modalSubmitEnabledAfterCaptcha='+modalSubmitEnabledAfterCaptcha);
