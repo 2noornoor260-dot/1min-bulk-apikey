@@ -456,10 +456,30 @@ async function locateCaptchaTiles(page) {
   });
 }
 
+async function activeDuckCaptchaPage(page, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pages = [page, ...page.context().pages().filter((candidate) => candidate !== page)].reverse();
+    for (const candidate of pages) {
+      const text = await bodyText(candidate);
+      const hasPrompt = /select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(text);
+      const hasSubmit = await candidate.getByRole('button', { name: /^Submit$/i }).isVisible().catch(() => false);
+      if (hasPrompt || hasSubmit) {
+        console.log('[ddg-captcha] activePage=' + candidate.url() + ' pages=' + page.context().pages().length + ' prompt=' + hasPrompt + ' submit=' + hasSubmit);
+        return candidate;
+      }
+    }
+    await sleep(250);
+  }
+  return null;
+}
+
 async function solveDuckGridCaptcha(page) {
   const text = await bodyText(page);
-  if (!/select all squares containing a duck/i.test(text)) return false;
+  if (!/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(text)
+    && !await page.getByRole('button', { name: /^Submit$/i }).isVisible().catch(() => false)) return false;
   const boxes = await locateCaptchaTiles(page);
+  console.log('[ddg-captcha] tileCount=' + boxes.length + ' selector=visible square elements near captcha prompt');
   if (boxes.length !== 9) throw new Error('Duck captcha found but 9 tiles were not isolated');
   const picks = [];
   for (let i = 0; i < boxes.length; i++) {
@@ -489,30 +509,40 @@ async function solveDuckGridCaptcha(page) {
     try { parsed = JSON.parse(answer.trim()); } catch {}
     if (parsed && parsed.containsDuck === true) picks.push(i);
   }
+  console.log('[ddg-captcha] selectedIndices=' + JSON.stringify(picks));
   for (const index of picks) {
     const box = boxes[index];
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await sleep(120);
   }
-  await clickText(page, /^Submit$/i);
-  await sleep(1200);
-  if (/select all squares containing a duck/i.test(await bodyText(page))) throw new Error('Duck captcha remained after Submit');
+  const clickedSubmit = await clickText(page, /^Submit$/i, { timeoutMs: 5000, required: false });
+  console.log('[ddg-captcha] submitClicked=' + clickedSubmit);
+  await sleep(1500);
+  const afterText = await bodyText(page);
+  console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
+  if (/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(afterText)) {
+    await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    console.log('[ddg-captcha] result=second-round-or-still-visible');
+  }
   return true;
 }
 
-async function handleDuckCaptcha(page, timeoutMs) {
+async function handleDuckCaptcha(page, timeoutMs, signupState) {
   let solvedAny = false;
   for (let round = 0; round < 5; round++) {
-    const text = await checkForRateLimit(page);
-    if (!/select all squares containing a duck/i.test(text)) return solvedAny;
-    await page.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
-    await solveDuckGridCaptcha(page);
+    const active = await activeDuckCaptchaPage(page, 20000);
+    if (!active) return solvedAny;
+    await active.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
+    await solveDuckGridCaptcha(active);
     solvedAny = true;
-    await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
-    const after = await checkForRateLimit(page);
-    if (!/select all squares containing a duck/i.test(after)) return true;
+    await active.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    const after = await bodyText(active);
+    if (/oops!\s*patience please/i.test(after)) throw rateLimitedError();
+    if (!/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(after)
+      && !await active.getByRole('button', { name: /^Submit$/i }).isVisible().catch(() => false)) {
+      return true;
+    }
   }
-  await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
   throw new Error('Duck captcha did not clear after 5 rounds');
 }
 
@@ -580,8 +610,12 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await checkForRateLimit(page);
   await fillChooseAddressInputs(page, duckName, dropAddress);
   await clickContinueAndDiagnose(page);
-  await handleDuckCaptcha(page, timeoutMs);
+  await waitForSignupResponse(signupState, 10000);
+  await handleDuckCaptcha(page, timeoutMs, signupState);
   await checkForRateLimit(page);
+  if (!signupState.response || signupState.response.status < 200 || signupState.response.status >= 300) {
+    throw new Error('Duck captcha is still pending; refusing to poll DropMail before signup 2xx');
+  }
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
   await sleep(700);
   await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
