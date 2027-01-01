@@ -795,9 +795,9 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     await clickContinue(page);
     await checkForRateLimit(page);
   }
-  await clickText(page, /is yours/i, { timeoutMs: 2000, required: false });
-  await clickText(page, /^Next$/i, { timeoutMs: 2000, required: false });
-  await clickText(page, /^Done$/i, { timeoutMs: 2000, required: false });
+  await clickText(page, /is yours/i, { timeoutMs: 300, required: false });
+  await clickText(page, /^Next$/i, { timeoutMs: 300, required: false });
+  await clickText(page, /^Done$/i, { timeoutMs: 300, required: false });
   await checkForRateLimit(page);
 
   const storageAccess = await captureAccessToken(page);
