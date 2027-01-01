@@ -516,13 +516,25 @@ async function solveDuckGridCaptcha(page) {
       }
     }
   }
-  const picks = (result.trusted === false || !result.trusted) ? [] : (result.selectedIndices || []).slice(0, 3);
+  let picks = (result.trusted === false || !result.trusted) ? [] : (result.selectedIndices || []).slice(0, 3);
   console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores)
     + ' margins=' + JSON.stringify(result.margins) + ' gap34=' + result.gap34
     + ' trusted=' + Boolean(result.trusted) + ' selectedIndices=' + JSON.stringify(picks));
   if (picks.length !== 3) {
-    throw new Error('Duck CLIP confidence failed; expected trusted top-3 before Submit');
+    console.log('[ddg-captcha] classifier=gemini-fallback reason=local-confidence-failed scores='
+      + JSON.stringify(result.scores) + ' margins=' + JSON.stringify(result.margins) + ' gap34=' + result.gap34);
+    const gemini = [];
+    for (let i = 0; i < images.length; i++) {
+      const solved = await solveCaptcha({ type: 'image', imageB64: images[i], url: page.url(), log: () => {} }, {
+        vlmModel: 'gemini-3.5-flash-lite',
+        instruction: 'This is tile ' + i + ' of a numbered 3x3 DuckDuckGo grid. Return only JSON {"containsDuck":true} or {"containsDuck":false}.',
+      });
+      try { if (JSON.parse((solved.token || '').trim()).containsDuck === true) gemini.push(i); } catch {}
+    }
+    picks = gemini.slice(0, 3);
+    console.log('[ddg-captcha] classifier=gemini-fallback scores=[] margins=[] gap34=n/a selectedIndices=' + JSON.stringify(picks));
   }
+  if (picks.length !== 3) throw new Error('Duck classifiers did not return exactly three tiles');
   for (const index of picks) {
     const box = boxes[index];
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
