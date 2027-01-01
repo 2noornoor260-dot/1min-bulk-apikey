@@ -554,6 +554,7 @@ async function solveDuckGridCaptcha(page) {
     console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores));
   } catch (localError) {
     console.log('[ddg-captcha] classifier=local-unavailable reason=' + String(localError.message || localError));
+    console.log('[ddg-vlm] vlmUrlSet=' + Boolean(String(process.env.SOLVER_VLM_URL || '').trim()) + ' vlmKeySet=' + Boolean(String(process.env.SOLVER_VLM_KEY || '').trim()) + ' vlmModelSet=' + Boolean(String(process.env.SOLVER_VLM_MODEL || '').trim()));
     result = { scores: [], selectedIndices: [] };
     for (let i = 0; i < images.length; i++) {
       try {
@@ -566,25 +567,12 @@ async function solveDuckGridCaptcha(page) {
       }
     }
   }
-  let picks = (result.trusted === false || !result.trusted) ? [] : (result.selectedIndices || []).slice(0, 3);
+  const picks = (result.selectedIndices || []).slice(0, 3);
   console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores)
     + ' margins=' + JSON.stringify(result.margins) + ' gap34=' + result.gap34
-    + ' trusted=' + Boolean(result.trusted) + ' selectedIndices=' + JSON.stringify(picks));
-  if (picks.length !== 3) {
-    console.log('[ddg-captcha] classifier=gemini-fallback reason=local-confidence-failed scores='
-      + JSON.stringify(result.scores) + ' margins=' + JSON.stringify(result.margins) + ' gap34=' + result.gap34);
-    const gemini = [];
-    for (let i = 0; i < images.length; i++) {
-      const solved = await solveCaptcha({ type: 'image', imageB64: images[i], url: page.url(), log: () => {} }, {
-        vlmModel: 'gemini-3.5-flash-lite',
-        instruction: 'This is tile ' + i + ' of a numbered 3x3 DuckDuckGo grid. Return only JSON {"containsDuck":true} or {"containsDuck":false}.',
-      });
-      try { if (JSON.parse((solved.token || '').trim()).containsDuck === true) gemini.push(i); } catch {}
-    }
-    picks = gemini.slice(0, 3);
-    console.log('[ddg-captcha] classifier=gemini-fallback scores=[] margins=[] gap34=n/a selectedIndices=' + JSON.stringify(picks));
-  }
-  if (picks.length !== 3) throw new Error('Duck classifiers did not return exactly three tiles');
+    + ' trusted=' + Boolean(result.trusted) + ' selectedIndices=' + JSON.stringify(picks)
+    + ' elapsedMs=' + result.elapsedMs);
+  if (picks.length !== 3) throw new Error('Local CLIP did not return exactly three ranked tiles');
   for (const index of picks) {
     const box = boxes[index];
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
