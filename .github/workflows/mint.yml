@@ -86,6 +86,9 @@ jobs:
         env:
           DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
+          SOLVER_VLM_URL: ${{ secrets.SOLVER_VLM_URL }}
+          SOLVER_VLM_KEY: ${{ secrets.SOLVER_VLM_KEY }}
+          SOLVER_VLM_MODEL: ${{ secrets.SOLVER_VLM_MODEL }}
         run: |
           test "${{ inputs.count || github.event.inputs.count || '1' }}" = "1"
           if ! command -v xvfb-run >/dev/null 2>&1; then
