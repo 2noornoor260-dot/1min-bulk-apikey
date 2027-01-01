@@ -1499,8 +1499,31 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     await page.setViewportSize({width:1280,height:900});
     await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000});
     await closeTour();
-    const opened=await page.evaluate(()=>{const els=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim());});if(!els.length)return false;els[0].click();return true;});
-    if(!opened)throw new Error('step=open-login-modal: top Log In button not found');
+    const loginReady = await page.waitForFunction(() => {
+      const visible = (e) => { const r=e.getBoundingClientRect(); const st=getComputedStyle(e); return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden'; };
+      const tour=[...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].find(visible);
+      if (tour) {
+        const close=tour.querySelector('.ant-tour-close,[data-ai-onboarding-close="1"],button[aria-label*="close" i]');
+        if (close) close.click();
+        return false;
+      }
+      return [...document.querySelectorAll('button,a,[role="button"]')].some((e) => visible(e) && /^(log\s*in|sign\s*in)$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+    }, { timeout: 8000, polling: 250 }).then(() => true).catch(() => false);
+    let opened = false;
+    if (loginReady) opened = await page.evaluate(() => {
+      const visible=(e)=>{const r=e.getBoundingClientRect();const st=getComputedStyle(e);return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden';};
+      const els=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>visible(e)&&/^(log\s*in|sign\s*in)$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim()));
+      if(!els.length)return false; els[0].click(); return true;
+    }).catch(()=>false);
+    if (!opened) {
+      const state = await page.evaluate(() => ({
+        url: location.href,
+        modalPresent: Boolean(document.querySelector('.ant-modal,[role="dialog"],.modal')),
+        visibleButtons: [...document.querySelectorAll('button,a,[role="button"]')].filter(e=>{const r=e.getBoundingClientRect();const st=getComputedStyle(e);return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden';}).map(e=>({tag:e.tagName,text:(e.innerText||e.textContent||'').replace(/\\s+/g,' ').trim().slice(0,80)})).slice(0,40)
+      })).catch(()=>({url:page.url(),modalPresent:false,visibleButtons:[]}));
+      console.log('[login] openLoginDiagnostic=' + JSON.stringify(state));
+      throw new Error('step=open-login-modal: Log In/Sign in control not found within 8000ms');
+    }
     await new Promise(r=>setTimeout(r,700));
     await closeTour();
     await page.waitForFunction(()=>document.querySelectorAll('input[placeholder*="email" i],input[type="email"]').length>0&&document.querySelectorAll('input[type="password"]').length>0,{timeout:20000}).catch(()=>{throw new Error('step=wait-login-modal: modal Email/Password not found');});
