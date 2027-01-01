@@ -123,7 +123,7 @@ async function openDuckEmail(page, timeoutMs) {
   let lastError = null;
   for (const url of urls) {
     try {
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: timeoutMs });
+      await page.goto(url, { waitUntil: 'networkidle', timeout: timeoutMs });
     } catch (error) {
       lastError = error;
       await sleep(1500);
