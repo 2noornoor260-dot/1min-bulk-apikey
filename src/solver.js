@@ -453,9 +453,10 @@ function request(proxy, url, { method = 'GET', headers = {}, body = null, binary
 /** Vision model endpoint, caller-supplied (a repo ships no key): SOLVER_VLM_URL
  *  (OpenAI-compatible base), SOLVER_VLM_KEY, SOLVER_VLM_MODEL. */
 function vlmConfig(opts = {}) {
-  const base = opts.vlmUrl || process.env.SOLVER_VLM_URL;
-  const key = opts.vlmKey || process.env.SOLVER_VLM_KEY;
-  const model = opts.vlmModel || process.env.SOLVER_VLM_MODEL;
+  const clean = (value) => String(value || '').trim();
+  const base = clean(opts.vlmUrl || process.env.SOLVER_VLM_URL);
+  const key = clean(opts.vlmKey || process.env.SOLVER_VLM_KEY);
+  const model = clean(opts.vlmModel || process.env.SOLVER_VLM_MODEL);
   if (!base || !key || !model) {
     throw fail('vlm-unconfigured', 'no vision model: set SOLVER_VLM_URL, SOLVER_VLM_KEY, SOLVER_VLM_MODEL (an OpenAI-compatible /chat/completions endpoint)');
   }
