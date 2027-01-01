@@ -807,7 +807,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
 
   let privateAddress = '';
   for (let attempt = 0; attempt < 2 && !privateAddress; attempt++) {
-    await clickText(page, /Generate Private Duck Address|New Private Duck Address|Create Private Duck Address/i, { timeoutMs: 10000, required: false });
+    await clickText(page, /Generate Private Duck Address|New Private Duck Address|Create Private Duck Address/i, { timeoutMs: 3000, required: false });
     const visible = await page.evaluate(() => {
       const values = [...document.querySelectorAll('input')].filter((el) => {
         const box = el.getBoundingClientRect();
