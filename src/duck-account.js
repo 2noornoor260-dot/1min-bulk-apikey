@@ -31,6 +31,14 @@ async function bodyText(page) {
   return page.evaluate(() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim()).catch(() => '');
 }
 
+async function logDuckPage(page, reason) {
+  const url = String(page.url() || '').slice(0, 300);
+  const title = String(await page.title().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
+  const text = (await bodyText(page)).slice(0, 700);
+  await page.screenshot({ path: 'debug-duck-page.png', fullPage: false }).catch(() => {});
+  console.error('[ddg-debug] ' + reason + ' url=' + url + ' title=' + title + ' text=' + text);
+}
+
 async function clickText(page, pattern, { timeoutMs = 20000, required = true } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -48,8 +56,10 @@ async function clickText(page, pattern, { timeoutMs = 20000, required = true } =
           const hit = nodes.find((el) => {
             const box = el.getBoundingClientRect();
             const style = getComputedStyle(el);
+            const searchable = [el.innerText, el.textContent, el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('href')]
+              .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
             return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
-              && rx.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+              && rx.test(searchable);
           });
           if (hit) {
             hit.click();
@@ -65,7 +75,10 @@ async function clickText(page, pattern, { timeoutMs = 20000, required = true } =
     }
     await sleep(400);
   }
-  if (required) throw new Error('DuckDuckGo text not found: ' + pattern);
+  if (required) {
+    await logDuckPage(page, 'selector not found: ' + pattern);
+    throw new Error('DuckDuckGo text not found: ' + pattern);
+  }
   return false;
 }
 
@@ -86,7 +99,10 @@ async function fillInput(page, value, hints, { exclude = [] } = {}) {
     input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     return true;
   }, { value, hints, exclude });
-  if (!result) throw new Error('DuckDuckGo input not found: ' + hints);
+  if (!result) {
+    await logDuckPage(page, 'input not found: ' + hints);
+    throw new Error('DuckDuckGo input not found: ' + hints);
+  }
   return true;
 }
 
@@ -98,6 +114,25 @@ async function checkForRateLimit(page) {
   const text = await bodyText(page);
   if (/Oops!\s*Patience please\. You can try again shortly\./i.test(text)) throw rateLimitedError();
   return text;
+}
+
+async function openDuckEmail(page, timeoutMs) {
+  const urls = [DDG_HOME, DDG_HOME + '/'];
+  let lastError = null;
+  for (const url of urls) {
+    try {
+      await page.goto(url, { waitUntil: 'networkidle2', timeout: timeoutMs });
+    } catch (error) {
+      lastError = error;
+      await sleep(1500);
+    }
+    await page.waitForFunction(() => document.body && document.body.innerText.trim().length > 0, { timeout: 15000 }).catch(() => {});
+    for (const pattern of [/get\s*started/i, /start.*email protection/i, /try.*email protection/i, /create.*duck address/i, /enable.*email protection/i]) {
+      if (await clickText(page, pattern, { timeoutMs: 5000, required: false })) return;
+    }
+  }
+  await logDuckPage(page, 'DuckDuckGo start control not found; last navigation=' + (lastError ? lastError.message : 'completed'));
+  throw new Error('DuckDuckGo start control not found');
 }
 
 async function locateCaptchaTiles(page) {
@@ -232,9 +267,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   const duckAddress = duckName + '@duck.com';
   const startedAt = Date.now();
 
-  await page.goto(DDG_HOME, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await sleep(1000);
-  await clickText(page, /Get Started/i);
+  await openDuckEmail(page, timeoutMs);
   await fillInput(page, duckAddress, 'duck address|username|@duck\.com');
   await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
   await clickContinue(page);
