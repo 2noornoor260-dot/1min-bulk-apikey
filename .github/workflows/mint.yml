@@ -2,8 +2,6 @@
 name: mint-keys
 
 on:
-  push:
-    branches: [Test]
   workflow_dispatch:
     inputs:
       count:
