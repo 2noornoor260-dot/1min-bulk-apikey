@@ -467,6 +467,24 @@ async function solveSlide(page, targetFrame = page) {
   return false;
 }
 
+
+async function closeOnboardingBeforeSignup(page) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const state = await page.evaluate(() => {
+      const visible = (e) => { if (!e) return false; const r=e.getBoundingClientRect(); const st=getComputedStyle(e); return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden'; };
+      const popup = [...document.querySelectorAll('.ant-tour-inner,.ant-tour,.ant-tour-mask,[data-ai-onboarding-close="1"]')].find(visible);
+      const close = document.querySelector('[data-ai-onboarding-close="1"], .ant-tour-close, [aria-label*="close" i]');
+      if (close && visible(close)) close.click();
+      return { popupVisible: Boolean(popup), closeFound: Boolean(close), body: (document.body?.innerText || '').slice(0,180) };
+    }).catch(() => ({ popupVisible:false, closeFound:false }));
+    if (!state.popupVisible) { console.log('[1min] onboardingClosedBeforeSignup=true'); return true; }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const remaining = await page.evaluate(() => [...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; })).catch(() => false);
+  console.log('[1min] onboardingClosedBeforeSignup=' + (!remaining));
+  return !remaining;
+}
+
 async function dismissOnboarding(page) {
   const info = await page.evaluate(() => {
     const rectOf = (el) => {
@@ -1151,6 +1169,8 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
     await page.goto(SIGNUP_URL, { waitUntil: 'networkidle', timeout: timeoutMs });
+    await closeOnboardingBeforeSignup(page);
+    await page.screenshot({ path: 'debug-1min-before-signup.png', fullPage: false }).catch(() => {});
 
     console.log('[step] clicking signup');
     await page.evaluate(() => {
@@ -1158,6 +1178,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       if (b) b.click();
     });
     console.log('[step] waiting inputs');
+    await page.waitForFunction(() => ![...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; }), { timeout: 10000 }).catch(() => {});
     await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 20000 });
     console.log('[mail] using DropMail-backed Duck address: ' + email);
 
@@ -1237,9 +1258,18 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     }
 
     if (human.found) {
-      const clickPoint = human.checkboxCandidate ? human.checkboxCandidate.center : human.fallbackClick;
-      console.log('[step] clicking I am human checkbox at:', JSON.stringify({ x: clickPoint.x, y: clickPoint.y, via: human.checkboxCandidate ? 'checkbox element center' : 'left of text center' }));
-      await page.mouse.click(clickPoint.x, clickPoint.y);
+      await page.screenshot({ path: 'debug-before-human-click.png', fullPage: false }).catch(() => {});
+      const modalBefore = await page.evaluate(() => ({ modalStillVisible: Boolean(document.querySelector('[role="dialog"], .ant-modal, .modal')), url: location.href, activeElement: document.activeElement?.outerHTML?.slice(0,300) || '' }));
+      console.log('[debug] before human click:', JSON.stringify(modalBefore));
+      const checkbox = page.locator('.tencent-captcha-dy__robot-left-checkBox').first();
+      const count = await checkbox.count().catch(() => 0);
+      if (count > 0 && await checkbox.isVisible().catch(() => false)) {
+        console.log('[step] clicking I am human via locator.click()');
+        await checkbox.click({ timeout: 10000 });
+      } else {
+        throw new Error('I am human checkbox locator not visible');
+      }
+      await page.screenshot({ path: 'debug-after-human-click.png', fullPage: false }).catch(() => {});
     } else {
       console.log('[debug] clicking I am human: skipped (not found)');
     }
@@ -1258,7 +1288,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       };
     });
     console.log('[debug] after click text:', afterClick.modalText);
-    console.log('[debug] after click flags:', JSON.stringify({ hasHuman: afterClick.hasHuman, hasSlidePuzzle: afterClick.hasSlidePuzzle }));
+    console.log('[debug] after click flags:', JSON.stringify({ hasHuman: afterClick.hasHuman, hasSlidePuzzle: afterClick.hasSlidePuzzle, modalStillVisible: Boolean(await page.locator('[role="dialog"], .ant-modal, .modal').count().catch(() => 0)), url: page.url(), activeElement: await page.evaluate(() => document.activeElement?.outerHTML?.slice(0,300) || '') }));
     try {
       await page.screenshot({ path: 'debug-after-click.png' });
       console.log('[debug] screenshot saved: debug-after-click.png');
