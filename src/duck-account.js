@@ -530,7 +530,7 @@ let clipWorkerQueue = [];
 function classifyDuckTilesLocal(imageB64s) {
   return new Promise((resolve, reject) => {
     const clipStart = Date.now();
-    if (!clipWorker {
+    if (!clipWorker) {
       const script = path.join(process.cwd(), 'scripts', 'duck_clip_classifier.py');
       clipWorker = childProcess.spawn('python3', [script], { stdio: ['pipe', 'pipe', 'pipe'] });
       clipWorker.stdout.setEncoding('utf8');
