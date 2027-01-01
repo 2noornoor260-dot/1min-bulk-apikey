@@ -40,7 +40,7 @@ async function logDuckPage(page, reason) {
   const url = String(page.url() || '').slice(0, 300);
   const title = String(await page.title().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const text = (await bodyText(page)).slice(0, 700);
-  if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-duck-page.png', fullPage: false }).catch(() => {});
+  if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-duck-page.png', fullPage: false }).catch(() => {});
   console.error('[ddg-debug] ' + reason + ' url=' + url + ' title=' + title + ' text=' + text);
 }
 
@@ -314,7 +314,7 @@ async function clickNextIfPresent(page) {
         changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
       }
     }
-    if (DEBUG) await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
+    if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
     console.log('[ddg-next] after=' + JSON.stringify({
       beforeUrl: before.url,
       afterUrl: after.url,
@@ -357,7 +357,7 @@ async function clickNextIfPresent(page) {
     await sleep(1500);
     const after = await duckPageSnapshot(page);
     const afterPages = page.context().pages().length;
-    await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
+    if (DEBUG) await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
     console.log('[ddg-next] after=' + JSON.stringify({
       beforeUrl: before.url,
       afterUrl: after.url,
@@ -529,7 +529,8 @@ let clipWorkerBuffer = '';
 let clipWorkerQueue = [];
 function classifyDuckTilesLocal(imageB64s) {
   return new Promise((resolve, reject) => {
-    if (!clipWorker) {
+    const clipStart = Date.now();
+    if (!clipWorker {
       const script = path.join(process.cwd(), 'scripts', 'duck_clip_classifier.py');
       clipWorker = childProcess.spawn('python3', [script], { stdio: ['pipe', 'pipe', 'pipe'] });
       clipWorker.stdout.setEncoding('utf8');
@@ -539,7 +540,7 @@ function classifyDuckTilesLocal(imageB64s) {
         while ((nl = clipWorkerBuffer.indexOf('\n')) >= 0) {
           const line = clipWorkerBuffer.slice(0, nl); clipWorkerBuffer = clipWorkerBuffer.slice(nl + 1);
           const item = clipWorkerQueue.shift(); if (!item) continue;
-          try { const result = JSON.parse(line); if (result.error) item.reject(new Error(result.error)); else item.resolve(result); } catch (e) { item.reject(e); }
+          try { const result = JSON.parse(line); if (result.error) item.reject(new Error(result.error)); else global.__clipMs = Date.now() - clipStart; item.resolve(result); } catch (e) { item.reject(e); }
         }
       });
       clipWorker.on('error', (e) => { while (clipWorkerQueue.length) clipWorkerQueue.shift().reject(e); clipWorker = null; });
@@ -611,7 +612,7 @@ async function solveDuckGridCaptcha(page) {
   const afterText = await bodyText(page);
   console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
   if (/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(afterText)) {
-    if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
     console.log('[ddg-captcha] result=second-round-or-still-visible');
   }
   return true;
@@ -722,7 +723,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await clickContinueAndDiagnose(page);
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
   await sleep(700);
-  if (DEBUG) await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
+  if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
   await waitForSignupResponse(signupState, 10000);
   if (signupState.captchaRequired) {
     await logCaptchaDiagnostics(page.context(), 'HTTP 401 rc after review');
@@ -759,7 +760,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   }
   await sleep(1500);
   await checkForRateLimit(page);
-  if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
+  if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
   for (let step = 0; step < 6; step++) {
     const textNow = await bodyText(page);
@@ -783,7 +784,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     if (!clicked) break;
     afterActivationNextClicked = true;
     await sleep(1200);
-    await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
+    if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
   }
   console.log('[ddg-mail] afterActivationNextClicked=' + afterActivationNextClicked);
   console.log('[ddg-mail] afterActivation text=' + (await bodyText(page)).slice(0, 500));
@@ -860,6 +861,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
     viewport: { width: 1280, height: 900 },
   });
   await waitForDuckExtension(context, manifest);
+  context.on('page', async (p) => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) await p.close().catch(() => {}); else p.once('framenavigated', () => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) p.close().catch(() => {}); }); });
   const page = context.pages()[0] || await context.newPage();
   const signupState = { response: null, failure: null, captchaRequired: false, captchaSolved: false, networkToken: null, networkTokenSource: '' };
   page.on('console', (message) => {
