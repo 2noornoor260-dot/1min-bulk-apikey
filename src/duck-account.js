@@ -288,6 +288,8 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   const startedAt = Date.now();
 
   await openDuckEmail(page, timeoutMs);
+  await clickText(page, /^Next$/i, { timeoutMs: 15000, required: false });
+  await checkForRateLimit(page);
   await fillInput(page, duckAddress, 'duck address|username|@duck\.com');
   await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
   await clickContinue(page);
