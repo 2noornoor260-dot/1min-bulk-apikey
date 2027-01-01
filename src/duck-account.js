@@ -415,46 +415,18 @@ async function openDuckEmail(page, timeoutMs) {
 }
 
 async function locateCaptchaTiles(page) {
-  return page.evaluate(() => {
-    const visible = (el) => {
-      if (!el) return false;
+  const boxes = await page.evaluate(() => {
+    const nodes = [...document.querySelectorAll('[aria-label^="Puzzle tile "], img[alt^="Puzzle tile "], img[aria-label^="Puzzle tile "]')]
+      .filter((el) => /^Puzzle tile [1-9]$/i.test(el.getAttribute('aria-label') || el.getAttribute('alt') || ''))
+      .sort((a, b) => Number((a.getAttribute('aria-label') || a.getAttribute('alt')).match(/(\\d)$/)[1])
+        - Number((b.getAttribute('aria-label') || b.getAttribute('alt')).match(/(\\d)$/)[1]));
+    return nodes.slice(0, 9).map((el) => {
       const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width >= 35 && r.height >= 35 && r.width <= 260 && r.height <= 260
-        && Math.abs(r.width - r.height) / Math.max(r.width, r.height) < 0.28
-        && s.display !== 'none' && s.visibility !== 'hidden';
-    };
-    const phrase = [...document.querySelectorAll('*')].find((el) => /select all squares containing a duck/i.test(el.textContent || '') && (el.textContent || '').length < 180);
-    const roots = [];
-    let node = phrase;
-    for (let i = 0; node && i < 6; i++, node = node.parentElement) roots.push(node);
-    const source = roots.length ? roots : [document.body];
-    let candidates = [];
-    for (const root of source) {
-      candidates.push(...[...root.querySelectorAll('button,div,span,img,canvas')].filter(visible));
-      if (candidates.length >= 9) break;
-    }
-    const unique = [];
-    for (const el of candidates) {
-      if (unique.some((item) => item.el === el)) continue;
-      const r = el.getBoundingClientRect();
-      if (unique.some((item) => Math.abs(item.box.x - r.x) < 2 && Math.abs(item.box.y - r.y) < 2)) continue;
-      unique.push({ el, box: { x: r.x, y: r.y, width: r.width, height: r.height } });
-    }
-    const groups = [];
-    for (const item of unique) {
-      const near = unique.filter((other) => Math.abs(other.box.width - item.box.width) < 8 && Math.abs(other.box.height - item.box.height) < 8
-        && Math.abs(other.box.x - item.box.x) < item.box.width * 3.5
-        && Math.abs(other.box.y - item.box.y) < item.box.height * 3.5);
-      if (near.length >= 9) groups.push(near.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x).slice(0, 9));
-    }
-    const picked = groups.sort((a, b) => {
-      const aa = a.reduce((sum, item) => sum + item.box.width * item.box.height, 0);
-      const bb = b.reduce((sum, item) => sum + item.box.width * item.box.height, 0);
-      return aa - bb;
-    })[0] || [];
-    return picked.map((item) => item.box);
+      return { x: r.x, y: r.y, width: r.width, height: r.height };
+    }).filter((r) => r.width > 0 && r.height > 0);
   });
+  console.log('[ddg-captcha] selector=[aria-label^="Puzzle tile "],img[alt^="Puzzle tile "],img[aria-label^="Puzzle tile "] tileCount=' + boxes.length);
+  return boxes;
 }
 
 async function logCaptchaDiagnostics(context, reason) {
@@ -544,15 +516,33 @@ async function solveDuckGridCaptcha(page) {
       }
     }
   }
-  const picks = result.selectedIndices || [];
-  console.log('[ddg-captcha] selectedIndices=' + JSON.stringify(picks));
+  const picks = (result.trusted === false || !result.trusted) ? [] : (result.selectedIndices || []).slice(0, 3);
+  console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores)
+    + ' margins=' + JSON.stringify(result.margins) + ' gap34=' + result.gap34
+    + ' trusted=' + Boolean(result.trusted) + ' selectedIndices=' + JSON.stringify(picks));
+  if (picks.length !== 3) {
+    throw new Error('Duck CLIP confidence failed; expected trusted top-3 before Submit');
+  }
   for (const index of picks) {
     const box = boxes[index];
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await sleep(120);
+    await sleep(180);
   }
-  const clickedSubmit = await clickText(page, /^Submit$/i, { timeoutMs: 5000, required: false });
+  await sleep(300);
+  const before = await duckPageSnapshot(page);
+  let clickedSubmit = false;
+  for (const frame of page.frames()) {
+    clickedSubmit = await frame.evaluate(() => {
+      const el = [...document.querySelectorAll('button,[role="button"],input[type="submit"]')]
+        .find((node) => /^Submit$/i.test((node.innerText || node.textContent || node.value || '').trim()));
+      if (!el) return false;
+      el.click();
+      return true;
+    }).catch(() => false);
+    if (clickedSubmit) break;
+  }
   console.log('[ddg-captcha] submitClicked=' + clickedSubmit);
+  if (!clickedSubmit) throw new Error('Duck captcha Submit button was not found/clicked');
   await sleep(1500);
   const afterText = await bodyText(page);
   console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
