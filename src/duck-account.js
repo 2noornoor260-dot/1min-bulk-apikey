@@ -92,7 +92,9 @@ async function fillInput(page, value, hints, { exclude = [], timeoutMs = 20000 }
       const rx = new RegExp(hints, 'i');
       const erx = exclude.length ? new RegExp(exclude.join('|'), 'i') : null;
       const inputs = [...document.querySelectorAll('input,textarea')].filter((el) => {
-        if (!visibleInput(el)) return false;
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        if (!(box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden')) return false;
         const label = [el.type, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ');
         return rx.test(label) && (!erx || !erx.test(label));
       });
@@ -461,7 +463,11 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   for (let attempt = 0; attempt < 2 && !privateAddress; attempt++) {
     await clickText(page, /Generate Private Duck Address|New Private Duck Address|Create Private Duck Address/i, { timeoutMs: 10000, required: false });
     const visible = await page.evaluate(() => {
-      const values = [...document.querySelectorAll('input')].filter(visibleInput).map((el) => el.value || '');
+      const values = [...document.querySelectorAll('input')].filter((el) => {
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+      }).map((el) => el.value || '');
       const body = document.body ? document.body.innerText : '';
       return values.concat(body.match(/[a-z0-9._-]+@duck\.com/gi) || []);
     });
