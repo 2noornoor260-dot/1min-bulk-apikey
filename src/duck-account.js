@@ -456,6 +456,32 @@ async function locateCaptchaTiles(page) {
   });
 }
 
+async function logCaptchaDiagnostics(context, reason) {
+  const tabs = context.pages();
+  console.log('[ddg-captcha] scanStart reason=' + reason + ' tabCount=' + tabs.length);
+  let detected = false;
+  for (let ti = 0; ti < tabs.length; ti++) {
+    const tab = tabs[ti];
+    const frames = tab.frames();
+    const title = await tab.title().catch(() => '');
+    for (let fi = 0; fi < frames.length; fi++) {
+      const info = await frames[fi].evaluate(() => ({
+        imgCount: document.querySelectorAll('img').length,
+        buttonCount: document.querySelectorAll('button').length,
+        text: (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 200),
+        captchaText: /select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(document.body ? document.body.innerText : ''),
+        submit: [...document.querySelectorAll('button')].some((b) => /^Submit$/i.test((b.innerText || b.textContent || '').trim())),
+      })).catch(() => ({ imgCount: 0, buttonCount: 0, text: '', captchaText: false, submit: false }));
+      console.log('[ddg-captcha] tab=' + ti + ' url=' + tab.url() + ' title=' + title + ' frames=' + frames.length
+        + ' frame=' + fi + ' imgCount=' + info.imgCount + ' buttonCount=' + info.buttonCount
+        + ' bodyText=' + JSON.stringify(info.text));
+      if (info.captchaText || info.submit) detected = true;
+    }
+  }
+  console.log('[ddg-captcha] captchaDetected=' + detected + ' reason=' + (detected ? 'prompt-or-submit-found' : 'no-prompt-submit-in-any-tab-frame'));
+  return detected;
+}
+
 async function activeDuckCaptchaPage(page, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -531,11 +557,15 @@ async function handleDuckCaptcha(page, timeoutMs, signupState) {
   let solvedAny = false;
   for (let round = 0; round < 5; round++) {
     const active = await activeDuckCaptchaPage(page, 20000);
-    if (!active) return solvedAny;
+    if (!active) {
+      await logCaptchaDiagnostics(page.context(), 'captchaRequired but active page not found');
+      throw new Error('Duck captcha required but no captcha prompt or Submit button was found in any tab/frame');
+    }
     await active.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
     await solveDuckGridCaptcha(active);
     solvedAny = true;
     await active.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    signupState.captchaSolved = true;
     const after = await bodyText(active);
     if (/oops!\s*patience please/i.test(after)) throw rateLimitedError();
     if (!/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(after)
@@ -610,17 +640,21 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await checkForRateLimit(page);
   await fillChooseAddressInputs(page, duckName, dropAddress);
   await clickContinueAndDiagnose(page);
-  await waitForSignupResponse(signupState, 10000);
-  await handleDuckCaptcha(page, timeoutMs, signupState);
-  await checkForRateLimit(page);
-  if (!signupState.response || signupState.response.status < 200 || signupState.response.status >= 300) {
-    throw new Error('Duck captcha is still pending; refusing to poll DropMail before signup 2xx');
-  }
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
   await sleep(700);
   await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
   await waitForSignupResponse(signupState, 10000);
+  if (signupState.captchaRequired) {
+    await logCaptchaDiagnostics(page.context(), 'HTTP 401 rc after review');
+    const solved = await handleDuckCaptcha(page, timeoutMs, signupState);
+    if (!solved || !signupState.captchaSolved) {
+      throw new Error('Duck captcha was required but was not solved; refusing to poll DropMail');
+    }
+  }
   await checkForRateLimit(page);
+  if (!signupState.response || signupState.response.status < 200 || signupState.response.status >= 300) {
+    throw new Error('Duck signup did not return 2xx; refusing to poll DropMail');
+  }
 
   const confirmation = await mailClient.poll(session.id, {
     timeoutMs: 120000,
@@ -709,7 +743,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
   });
   await waitForDuckExtension(context, manifest);
   const page = context.pages()[0] || await context.newPage();
-  const signupState = { response: null, failure: null };
+  const signupState = { response: null, failure: null, captchaRequired: false, captchaSolved: false };
   page.on('console', (message) => {
     if (message.type() === 'error') console.error('[ddg] console.error=' + message.text());
   });
@@ -736,6 +770,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
       console.error('[ddg-signup] status=' + response.status() + ' statusText=' + response.statusText()
         + ' body=' + safeBody + ' requestHeaders=' + JSON.stringify(safeHeaders));
       const captcha401 = response.status() === 401 && /"error"\s*:\s*"rc"/i.test(safeBody);
+      if (captcha401) signupState.captchaRequired = true;
       if ((response.status() < 200 || response.status() >= 300) && !captcha401) {
         const reason = safeBody || response.statusText() || 'no response body';
         signupState.failure = new Error('DuckDuckGo signup rejected HTTP ' + response.status() + ': ' + reason.slice(0, 500));
