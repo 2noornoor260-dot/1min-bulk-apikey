@@ -582,7 +582,21 @@ function classifyDuckTilesLocal(imageB64s) {
   });
 }
 
-async function solveDuckGridCaptcha(page) {
+function duckSignupCreated(signupState) {
+  return Boolean(signupState.response && signupState.response.status === 200
+    && /"status"\s*:\s*"created"/i.test(String(signupState.response.body || '')));
+}
+
+async function duckSignupCompletionReason(page, signupState) {
+  if (duckSignupCreated(signupState)) return 'signup-created';
+  for (const frame of page.frames()) {
+    const text = await frame.evaluate(() => document.body ? document.body.innerText : '').catch(() => '');
+    if (/check your inbox|complete signup|one-time passphrase/i.test(text)) return 'inbox-text';
+  }
+  return '';
+}
+
+async function solveDuckGridCaptcha(page, signupState) {
   const text = await bodyText(page);
   if (!/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(text)
     && !await page.getByRole('button', { name: /^Submit$/i }).isVisible().catch(() => false)) return false;
@@ -628,6 +642,7 @@ async function solveDuckGridCaptcha(page) {
   await sleep(300);
   const before = await duckPageSnapshot(page);
   const beforePages = page.context().pages().length;
+  const responseBeforeSubmit = signupState.response;
   let clickedSubmit = false;
   for (const frame of page.frames()) {
     clickedSubmit = await frame.evaluate(() => {
@@ -640,10 +655,59 @@ async function solveDuckGridCaptcha(page) {
     if (clickedSubmit) break;
   }
   console.log('[ddg-captcha] submitClicked=' + clickedSubmit);
-  if (!clickedSubmit) throw new Error('Duck captcha Submit button was not found/clicked');
-  await waitForDuckPageChange(page, { ...before, pages: beforePages }, 1500, 150);
+  if (!clickedSubmit) {
+    const completionReason = await duckSignupCompletionReason(page, signupState);
+    const currentText = await bodyText(page);
+    console.log('[ddg-captcha] submitMissingRecheck completion=' + (completionReason || 'none')
+      + ' text=' + currentText.slice(0, 220));
+    if (completionReason) return true;
+    throw new Error('Duck captcha Submit button was not found/clicked');
+  }
+
+  const waitStartedAt = Date.now();
+  const waitDeadline = waitStartedAt + 8000;
+  let stopReason = '';
+  while (Date.now() < waitDeadline) {
+    const completionReason = await duckSignupCompletionReason(page, signupState);
+    if (completionReason) {
+      stopReason = completionReason;
+      break;
+    }
+    if (signupState.response !== responseBeforeSubmit && signupState.response?.status === 401
+      && /"error"\s*:\s*"rc"/i.test(String(signupState.response.body || ''))) {
+      stopReason = 'new-401-rc';
+      break;
+    }
+    let captchaVisible = false;
+    let submitEnabled = false;
+    for (const frame of page.frames()) {
+      const state = await frame.evaluate(() => {
+        const text = document.body ? document.body.innerText : '';
+        const submit = [...document.querySelectorAll('button,[role="button"],input[type="submit"]')]
+          .find((el) => /^Submit$/i.test((el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim()));
+        if (!submit) return { captchaVisible: /select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(text), submitEnabled: false };
+        const rect = submit.getBoundingClientRect();
+        const style = getComputedStyle(submit);
+        const visible = rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+        return {
+          captchaVisible: /select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(text),
+          submitEnabled: visible && !submit.disabled && submit.getAttribute('aria-disabled') !== 'true',
+        };
+      }).catch(() => ({ captchaVisible: false, submitEnabled: false }));
+      captchaVisible ||= state.captchaVisible;
+      submitEnabled ||= state.submitEnabled;
+    }
+    if (Date.now() - waitStartedAt >= 2000 && captchaVisible && submitEnabled) {
+      stopReason = 'captcha-submit-returned';
+      break;
+    }
+    await sleep(150);
+  }
+  if (!stopReason) stopReason = 'timeout';
+  console.log('[ddg-captcha] afterSubmitWait waitedMs=' + (Date.now() - waitStartedAt) + ' reason=' + stopReason);
   const afterText = await bodyText(page);
   console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
+  if (stopReason === 'signup-created' || stopReason === 'inbox-text') return true;
   if (/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(afterText)) {
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
     console.log('[ddg-captcha] result=second-round-or-still-visible');
@@ -661,7 +725,7 @@ async function handleDuckCaptcha(page, timeoutMs, signupState) {
     }
     if (DEBUG) await active.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
     try {
-      await solveDuckGridCaptcha(active);
+      await solveDuckGridCaptcha(active, signupState);
       solvedAny = true;
       if (DEBUG) await active.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
     } catch (error) {
