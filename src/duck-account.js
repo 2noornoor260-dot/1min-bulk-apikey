@@ -117,6 +117,16 @@ async function clickContinue(page) {
   return clickText(page, /^Continue$/i);
 }
 
+async function clickNextIfPresent(page) {
+  const button = page.getByRole('button', { name: /^Next$/i }).first();
+  if (await button.isVisible().catch(() => false)) {
+    await button.click({ timeout: 15000 });
+    await sleep(1200);
+    return true;
+  }
+  return clickText(page, /^Next$/i, { timeoutMs: 15000, required: false });
+}
+
 async function checkForRateLimit(page) {
   const text = await bodyText(page);
   if (/Oops!\s*Patience please\. You can try again shortly\./i.test(text)) throw rateLimitedError();
@@ -293,7 +303,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   const startedAt = Date.now();
 
   await openDuckEmail(page, timeoutMs);
-  await clickText(page, /^Next$/i, { timeoutMs: 15000, required: false });
+  await clickNextIfPresent(page);
   await checkForRateLimit(page);
   await fillInput(page, duckAddress, 'duck address|username|@duck\.com');
   await fillInput(page, dropAddress, 'email|verification', { exclude: ['duck address|username'] });
