@@ -49,7 +49,8 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install torch transformers pillow
-          export HF_HUB_OFFLINE=0
+          HF_HUB_OFFLINE=0 python3 -c "from transformers import CLIPProcessor, CLIPModel; m='openai/clip-vit-base-patch32'; CLIPProcessor.from_pretrained(m); CLIPModel.from_pretrained(m); print('clip_model_ready=true')"
+          echo 'HF_HUB_OFFLINE=1' >> "$GITHUB_ENV"
 
       - name: Download official DuckDuckGo Privacy Essentials extension
         env:
@@ -88,7 +89,6 @@ jobs:
       - name: Mint one diagnostic account
         env:
           DEBUG_DIAGNOSTICS: '0'
-          HF_HUB_OFFLINE: '1'
           DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
           SOLVER_VLM_URL: ${{ secrets.SOLVER_VLM_URL }}
