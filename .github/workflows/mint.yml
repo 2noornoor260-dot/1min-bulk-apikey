@@ -2,6 +2,8 @@
 name: mint-keys
 
 on:
+  push:
+    branches: [Test]
   workflow_dispatch:
     inputs:
       count:
@@ -136,5 +138,8 @@ jobs:
             debug-duck-page.png
             debug-duck-after-next.png
             debug-1min-signup-filled.png
+            debug-1min-before-signup.png
+            debug-before-human-click.png
+            debug-after-human-click.png
             keys.txt
           if-no-files-found: ignore
