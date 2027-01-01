@@ -39,7 +39,7 @@ async function logDuckPage(page, reason) {
   const url = String(page.url() || '').slice(0, 300);
   const title = String(await page.title().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const text = (await bodyText(page)).slice(0, 700);
-  await page.screenshot({ path: 'debug-duck-page.png', fullPage: false }).catch(() => {});
+  if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-duck-page.png', fullPage: false }).catch(() => {});
   console.error('[ddg-debug] ' + reason + ' url=' + url + ' title=' + title + ' text=' + text);
 }
 
@@ -523,16 +523,29 @@ async function activeDuckCaptchaPage(page, timeoutMs = 20000) {
   return null;
 }
 
-async function classifyDuckTilesLocal(imageB64s) {
-  const script = path.join(process.cwd(), 'scripts', 'duck_clip_classifier.py');
-  if (!fs.existsSync(script)) throw new Error('local classifier script is unavailable');
-  const result = childProcess.execFileSync('python3', [script], {
-    input: JSON.stringify(imageB64s),
-    encoding: 'utf8',
-    timeout: 120000,
-    maxBuffer: 1024 * 1024,
+let clipWorker = null;
+let clipWorkerBuffer = '';
+let clipWorkerQueue = [];
+function classifyDuckTilesLocal(imageB64s) {
+  return new Promise((resolve, reject) => {
+    if (!clipWorker) {
+      const script = path.join(process.cwd(), 'scripts', 'duck_clip_classifier.py');
+      clipWorker = childProcess.spawn('python3', [script], { stdio: ['pipe', 'pipe', 'pipe'] });
+      clipWorker.stdout.setEncoding('utf8');
+      clipWorker.stdout.on('data', (chunk) => {
+        clipWorkerBuffer += chunk;
+        let nl;
+        while ((nl = clipWorkerBuffer.indexOf('\n')) >= 0) {
+          const line = clipWorkerBuffer.slice(0, nl); clipWorkerBuffer = clipWorkerBuffer.slice(nl + 1);
+          const item = clipWorkerQueue.shift(); if (!item) continue;
+          try { const result = JSON.parse(line); if (result.error) item.reject(new Error(result.error)); else item.resolve(result); } catch (e) { item.reject(e); }
+        }
+      });
+      clipWorker.on('error', (e) => { while (clipWorkerQueue.length) clipWorkerQueue.shift().reject(e); clipWorker = null; });
+    }
+    clipWorkerQueue.push({ resolve, reject });
+    clipWorker.stdin.write(JSON.stringify(imageB64s) + '\n');
   });
-  return JSON.parse(result);
 }
 
 async function solveDuckGridCaptcha(page) {
@@ -551,7 +564,7 @@ async function solveDuckGridCaptcha(page) {
   let result;
   try {
     result = await classifyDuckTilesLocal(images);
-    console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores));
+    if (process.env.DEBUG_DIAGNOSTICS === '1') console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores));
   } catch (localError) {
     console.log('[ddg-captcha] classifier=local-unavailable reason=' + String(localError.message || localError));
     console.log('[ddg-vlm] vlmUrlSet=' + Boolean(String(process.env.SOLVER_VLM_URL || '').trim()) + ' vlmKeySet=' + Boolean(String(process.env.SOLVER_VLM_KEY || '').trim()) + ' vlmModelSet=' + Boolean(String(process.env.SOLVER_VLM_MODEL || '').trim()));
@@ -597,7 +610,7 @@ async function solveDuckGridCaptcha(page) {
   const afterText = await bodyText(page);
   console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
   if (/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(afterText)) {
-    await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    if (process.env.DEBUG_DIAGNOSTICS === '1') await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
     console.log('[ddg-captcha] result=second-round-or-still-visible');
   }
   return true;
