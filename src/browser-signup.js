@@ -1502,7 +1502,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
   try {
     page = await browser.newPage();
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(SIGNUP_URL,{waitUntil:'networkidle',timeout:timeoutMs});
+    await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000});
     await closeTour();
     const opened=await page.evaluate(()=>{const els=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim());});if(!els.length)return false;els[0].click();return true;});
     if(!opened)throw new Error('step=open-login-modal: top Log In button not found');
