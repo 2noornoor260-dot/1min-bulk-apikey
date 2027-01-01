@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('node:dns').setDefaultResultOrder('ipv4first');
 const RUN_START = Date.now();
 const DEBUG = process.env.DEBUG_DIAGNOSTICS === '1';
 const _log = console.log.bind(console); console.log = (...args) => { const s=args.map(String).join(' '); if (!DEBUG && (/\[debug\]|outerHTML|scores=|dom-root|dom-el|dom-key/.test(s))) return; _log('[+' + (Date.now()-RUN_START) + 'ms] ' + s); };
