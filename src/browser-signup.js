@@ -1178,21 +1178,16 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[step] clicking signup');
     let signupModalVisible = false;
     for (let attempt = 0; attempt < 2 && !signupModalVisible; attempt++) {
-      await page.evaluate(() => {
-        const tours = [...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')];
-        for (const tour of tours) {
-          const close = tour.querySelector('.ant-tour-close,[data-ai-onboarding-close="1"],button[aria-label*="close" i]');
-          if (close) close.click();
-        }
-      }).catch(() => {});
-      await page.waitForFunction(() => ![...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; }), { timeout: 3000 }).catch(() => {});
-      await page.evaluate(() => {
-        const b = [...document.querySelectorAll('button,a,[role="button"]')].find((e) => /sign ?up/i.test((e.textContent || '').replace(/\s+/g,' ')));
-        if (b) b.click();
-      }).catch(() => {});
-      signupModalVisible = await page.waitForFunction(() => Boolean(document.querySelector('[role="dialog"], .ant-modal, .modal')) && document.querySelectorAll('input').length >= 3, { timeout: 5000 }).then(() => true).catch(() => false);
+      const tourVisible = await page.locator('.ant-tour:visible,.ant-tour-mask:visible,.ant-tour-inner:visible').count().catch(() => 0);
+      if (tourVisible) {
+        await page.locator('.ant-tour-close:visible,[data-ai-onboarding-close="1"]:visible').first().click({ timeout: 1000 }).catch(() => {});
+        await page.waitForFunction(() => ![...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; }), { timeout: 1000 }).catch(() => {});
+      }
+      const signUp = page.getByText(/^Sign Up$/i).first();
+      await signUp.click({ timeout: 3000 }).catch(() => {});
+      signupModalVisible = await page.waitForFunction(() => Boolean(document.querySelector('[role="dialog"], .ant-modal, .modal')) && document.querySelectorAll('input').length >= 3, { timeout: 3000 }).then(() => true).catch(() => false);
     }
-    if (!signupModalVisible) throw new Error('Sign Up modal did not appear after onboarding close/retry');
+    if (!signupModalVisible) throw new Error('Sign Up modal did not appear after one retry');
     console.log('[step] waiting inputs');
     await page.waitForFunction(() => ![...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some((e) => { const r=e.getBoundingClientRect(); return r.width>0&&r.height>0; }), { timeout: 10000 }).catch(() => {});
     await page.waitForFunction(() => document.querySelectorAll('input').length >= 3, { timeout: 5000 });
@@ -1555,7 +1550,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       const token=json&&json.user&&json.user.token;const teamId=json&&json.user&&json.user.teams&&((json.user.teams[0]&&(json.user.teams[0].teamId||(json.user.teams[0].team&&json.user.teams[0].team.uuid))));if(!token||!teamId)throw new Error('browser login response missing token/team');
       const keyEndpoint = 'https://api.1min.ai/api/teams/' + encodeURIComponent(teamId) + '/keys';
       const keyUrl = new URL(keyEndpoint);
-      console.log('[key] keyEndpoint=' + keyUrl.origin + keyUrl.pathname + ' method=POST transport=node-fetch');
+      console.log('[key] keyEndpoint=' + keyUrl.origin + keyUrl.pathname + ' method=POST transport=native-fetch');
       const keyRequestFailed = (req) => {
         if (/\/(api-key|apikey|keys)(?:\/|\?|$)/i.test(req.url())) {
           const u = new URL(req.url());
@@ -1574,14 +1569,10 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       let keyResult = null;
       let keyFailure = '';
       try {
-        const keyStart = Date.now();
-        await page.waitForFunction(() => {
-          const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
-          const text = document.body ? document.body.innerText : '';
-          return !modal && (/Workspace|AI Circle/i.test(text) || Object.keys(localStorage || {}).some((k) => /token|auth|session/i.test(k)));
-        }, { timeout: 2000 }).catch(() => {});
         const cookies = await page.context().cookies(['https://app.1min.ai', 'https://api.1min.ai']);
         const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
+        const keyStart = Date.now();
+        console.log('[key] http-start');
         const keyResp = await fetch(keyEndpoint, {
           method: 'POST',
           headers: {
@@ -1594,6 +1585,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
           signal: AbortSignal.timeout(8000),
         });
         const keyMs = Date.now() - keyStart;
+        console.log('[key] http-end keyMs=' + keyMs + ' status=' + keyResp.status);
         const keyText = await keyResp.text();
         keyResult = { status: keyResp.status, text: keyText.slice(0, 500), keyMs };
         console.log('[key] keyHttpStatus=' + keyResp.status + (keyResp.status >= 300 ? ' failureErrorText=' + keyText.slice(0, 200) : ''));
