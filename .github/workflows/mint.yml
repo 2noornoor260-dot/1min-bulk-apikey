@@ -2,6 +2,8 @@
 name: mint-keys
 
 on:
+  push:
+    branches: [Test]
   workflow_dispatch:
     inputs:
       count:
@@ -30,23 +32,49 @@ jobs:
         with:
           node-version: 20
 
-      - name: Install puppeteer-core if missing
+      - name: Install Playwright and bundled Chromium
         run: |
-          if [ ! -d node_modules/puppeteer-core ]; then
-            npm init -y >/dev/null 2>&1
-            npm install --no-save puppeteer-core
-          fi
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
 
-      - name: Install Chromium
+      - name: Download official DuckDuckGo Privacy Essentials extension
+        env:
+          DDG_EXTENSION_ID: bkdgflcldnnnapblkhphbgpggdiikppg
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq chromium
+          ext_dir="$RUNNER_TEMP/ddg-privacy-essentials"
+          crx="$RUNNER_TEMP/ddg-privacy-essentials.crx"
+          rm -rf "$ext_dir"
+          mkdir -p "$ext_dir"
+          curl --fail --location --retry 3 \
+            "https://clients2.google.com/service/update2/crx?response=redirect&os=linux&arch=x64&nacl_arch=x86-64&prod=chromiumcrx&prodversion=131.0.0.0&acceptformat=crx3&x=id%3D${DDG_EXTENSION_ID}%26uc" \
+            -o "$crx"
+          python3 - "$crx" "$ext_dir" <<'PY'
+          import io
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          crx = pathlib.Path(sys.argv[1]).read_bytes()
+          start = crx.find(b'PK\x03\x04')
+          if start < 0:
+              raise SystemExit('CRX did not contain a ZIP payload')
+          out = pathlib.Path(sys.argv[2])
+          with zipfile.ZipFile(io.BytesIO(crx[start:])) as archive:
+              archive.extractall(out)
+          manifest = json.loads((out / 'manifest.json').read_text())
+          if not manifest.get('name') or not manifest.get('manifest_version'):
+              raise SystemExit('DuckDuckGo extension manifest is invalid')
+          print('extension_name=' + str(manifest['name']))
+          print('extension_manifest_version=' + str(manifest['manifest_version']))
+          PY
+          test -s "$ext_dir/manifest.json"
+          echo "DDG_EXT_PATH=$ext_dir" >> "$GITHUB_ENV"
 
       - name: Mint one diagnostic account
         env:
           DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
-          CHROME_PATH: /usr/bin/chromium
         run: |
           test "${{ inputs.count || github.event.inputs.count || '1' }}" = "1"
           if ! command -v xvfb-run >/dev/null 2>&1; then

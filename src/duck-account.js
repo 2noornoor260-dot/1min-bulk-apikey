@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { solveCaptcha } = require('./solver');
 
 const DDG_HOME = 'https://duckduckgo.com/email';
@@ -261,6 +263,24 @@ async function signOut(page) {
   await clickText(page, /^Sign Out$/i, { timeoutMs: 5000, required: false });
 }
 
+async function waitForDuckExtension(context, manifest, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const workers = typeof context.serviceWorkers === 'function' ? context.serviceWorkers() : [];
+    const backgroundPages = typeof context.backgroundPages === 'function' ? context.backgroundPages() : [];
+    const extensionUrl = [...workers, ...backgroundPages]
+      .map((item) => (typeof item.url === 'function' ? item.url() : ''))
+      .find((url) => /^chrome-extension:\/\//i.test(url));
+    if (extensionUrl) {
+      const extensionId = extensionUrl.split('/')[2] || 'unknown';
+      console.log('[ddg] ddgExtensionLoaded=true extensionName=' + String(manifest.name) + ' extensionId=' + extensionId);
+      return extensionId;
+    }
+    await sleep(500);
+  }
+  throw new Error('DuckDuckGo extension did not load a chrome-extension:// service worker or background page');
+}
+
 async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   const dropAddress = await mailClient.extendedAddress(session, { prefix: 'ddg' });
   const duckName = randomName();
@@ -327,25 +347,38 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
 }
 
 async function createDuckAccount({ mailClient, session, usedPrivateAddresses = new Set(), timeoutMs = 90000 }) {
-  const puppeteer = (() => {
-    try { return require('puppeteer-core'); } catch {}
-    try { return require(process.cwd() + '/node_modules/puppeteer-core'); } catch {}
-    throw new Error('puppeteer-core not found');
+  const { chromium } = (() => {
+    try { return require('playwright'); } catch {}
+    try { return require(process.cwd() + '/node_modules/playwright'); } catch {}
+    throw new Error('playwright is required for DuckDuckGo account creation');
   })();
-  const chrome = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'].filter(Boolean).find((item) => {
-    try { fs.accessSync(item, fs.constants.X_OK); return true; } catch { return false; }
-  });
-  if (!chrome) throw new Error('no Chrome found for DuckDuckGo account creation');
-
-  const browser = await puppeteer.launch({
-    executablePath: chrome,
+  const extensionPath = String(process.env.DDG_EXT_PATH || '').trim();
+  if (!extensionPath) throw new Error('DDG_EXT_PATH is not set');
+  const manifestPath = path.join(extensionPath, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) throw new Error('DuckDuckGo extension manifest.json not found at ' + extensionPath);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!manifest.name || !manifest.manifest_version) throw new Error('DuckDuckGo extension manifest.json is invalid');
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ddg-playwright-'));
+  const context = await chromium.launchPersistentContext(userDataDir, {
     headless: false,
-    ignoreDefaultArgs: ['--enable-automation'],
     userAgent: DDG_UA,
-    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled', '--window-size=1280,900', '--hide-scrollbars', '--mute-audio', '--no-first-run'],
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: [
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled',
+      '--window-size=1280,900',
+      '--hide-scrollbars',
+      '--mute-audio',
+      '--no-first-run',
+      '--disable-extensions-except=' + extensionPath,
+      '--load-extension=' + extensionPath,
+    ],
+    viewport: { width: 1280, height: 900 },
   });
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1280, height: 900 });
+  await waitForDuckExtension(context, manifest);
+  const page = context.pages()[0] || await context.newPage();
   try {
     for (let attempt = 1; attempt <= 3; attempt++) {
       const account = await createOneDuckAccount({ page, mailClient, session, timeoutMs });
@@ -358,7 +391,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
     }
     throw new Error('DuckDuckGo returned a previously used private address three times');
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
 

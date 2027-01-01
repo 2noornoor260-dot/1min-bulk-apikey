@@ -6,27 +6,6 @@ const crypto = require('crypto');
 const SIGNUP_URL = 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
 const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
 
-function findChrome() {
-  const cands = [
-    process.env.CHROME_PATH,
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/chrome',
-    '/opt/google/chrome/chrome',
-  ].filter(Boolean);
-  for (const c of cands) { try { fs.accessSync(c, fs.constants.X_OK); return c; } catch {} }
-  const base = (process.env.HOME || '') + '/.cache/puppeteer/chrome';
-  try {
-    for (const d of fs.readdirSync(base)) {
-      const p = `${base}/${d}/chrome-linux64/chrome`;
-      try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {}
-    }
-  } catch {}
-  throw Object.assign(new Error('no Chrome found — set CHROME_PATH'), { code: 'no-chrome' });
-}
-
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -906,10 +885,10 @@ async function waitAndSolveCaptcha(page) {
   if (!solved) throw new Error('slide captcha not solved after 5 attempts');
 }
 
-function loadPuppeteer() {
-  try { return require('puppeteer-core'); } catch {}
-  try { return require(process.cwd() + '/node_modules/puppeteer-core'); } catch {}
-  throw new Error('puppeteer-core not found');
+function loadPlaywright() {
+  try { return require('playwright'); } catch {}
+  try { return require(process.cwd() + '/node_modules/playwright'); } catch {}
+  throw new Error('playwright is required for browser automation');
 }
 
 function mailStrings(value, out = []) {
@@ -1146,9 +1125,8 @@ function loadDuckExtension(extPath) {
 }
 
 async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
-  const puppeteer = loadPuppeteer();
-  const browser = await puppeteer.launch({
-    executablePath: findChrome(),
+  const { chromium } = loadPlaywright();
+  const browser = await chromium.launch({
     headless: false,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
@@ -1170,7 +1148,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
-    await page.setViewport({ width: 1280, height: 900 });
+    await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
     await page.goto(SIGNUP_URL, { waitUntil: 'networkidle2', timeout: timeoutMs });
 
@@ -1410,9 +1388,8 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
 
 
 async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
-  const puppeteer = loadPuppeteer();
-  const browser = await puppeteer.launch({
-    executablePath: findChrome(),
+  const { chromium } = loadPlaywright();
+  const browser = await chromium.launch({
     headless: false,
     ignoreDefaultArgs: ['--enable-automation'],
     args: ['--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-blink-features=AutomationControlled','--window-size=1280,900','--hide-scrollbars','--mute-audio','--no-first-run'],
@@ -1474,7 +1451,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
 
   try {
     page = await browser.newPage();
-    await page.setViewport({width:1280,height:900});
+    await page.setViewportSize({width:1280,height:900});
     await page.goto(SIGNUP_URL,{waitUntil:'networkidle2',timeout:timeoutMs});
     await closeTour();
     const opened=await page.evaluate(()=>{const els=[...document.querySelectorAll('button,a,[role="button"]')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim());});if(!els.length)return false;els[0].click();return true;});
