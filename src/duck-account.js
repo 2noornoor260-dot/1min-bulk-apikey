@@ -397,22 +397,33 @@ async function checkForRateLimit(page) {
 }
 
 async function openDuckEmail(page, timeoutMs) {
-  const urls = [DDG_HOME, DDG_HOME + '/'];
   let lastError = null;
-  for (const url of urls) {
+  const url = DDG_HOME.endsWith('/') ? DDG_HOME : DDG_HOME + '/';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    console.log('[ddg-open] goto-start attempt=' + attempt + ' url=' + url);
     try {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      console.log('[ddg-open] goto-end attempt=' + attempt + ' status=loaded');
     } catch (error) {
       lastError = error;
-      await sleep(1500);
+      console.log('[ddg-open] goto-end attempt=' + attempt + ' status=error reason=' + String(error.message || error).slice(0, 220));
+      if (attempt === 1) { await sleep(1000); continue; }
+      break;
     }
-    await page.waitForFunction(() => document.body && document.body.innerText.trim().length > 0, { timeout: 3000 }).catch(() => {});
-    for (const pattern of [/get\s*started/i, /start.*email protection/i, /try.*email protection/i, /create.*duck address/i, /enable.*email protection/i]) {
-      if (await clickText(page, pattern, { timeoutMs: 5000, required: false })) return;
-    }
+    console.log('[ddg-open] wait-start-control attempt=' + attempt);
+    const ready = await page.waitForFunction(() => {
+      const visible = (el) => { const r=el.getBoundingClientRect(); const s=getComputedStyle(el); return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'; };
+      const patterns = [/get\s*started/i,/start.*email protection/i,/try.*email protection/i,/create.*duck address/i,/enable.*email protection/i];
+      const hit = [...document.querySelectorAll('button,a,[role="button"]')].find((el) => visible(el) && patterns.some((rx) => rx.test((el.innerText||el.textContent||'').replace(/\s+/g,' ').trim())));
+      if (hit) { hit.click(); return true; }
+      return false;
+    }, { timeout: 2000, polling: 250 }).then(() => true).catch(() => false);
+    if (ready) { console.log('[ddg-open] start-control-ready attempt=' + attempt); return; }
+    console.log('[ddg-open] start-control-ready=false attempt=' + attempt);
+    if (attempt === 1) await sleep(1000);
   }
-  await logDuckPage(page, 'DuckDuckGo start control not found; last navigation=' + (lastError ? lastError.message : 'completed'));
-  throw new Error('DuckDuckGo start control not found');
+  await logDuckPage(page, 'DuckDuckGo open/start control failed; lastError=' + (lastError ? lastError.message : 'start control not found'));
+  throw new Error('DuckDuckGo email page failed to load or start control was not found after one retry: ' + (lastError ? lastError.message : 'start control not found'));
 }
 
 async function locateCaptchaTiles(page) {
@@ -442,7 +453,7 @@ async function locateCaptchaTiles(page) {
     if (images.length === 9) return { boxes: unique(images), selector: 'visible img (exactly 9)' };
 
     // 2) Use Puzzle tile text and select the image/tile container.
-    const labels = [...document.querySelectorAll('*')].filter((el) => /^Puzzle tile\\s*[1-9]$/i.test((el.innerText || el.textContent || '').trim()));
+    const labels = [...document.querySelectorAll('*')].filter((el) => /^Puzzle tile\s*[1-9]$/i.test((el.innerText || el.textContent || '').trim()));
     const labelled = [];
     for (const label of labels) {
       const candidate = label.matches('img') ? label : label.querySelector('img') || label.closest('button,label,[role="button"]') || label;
@@ -768,7 +779,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 5000, required: false });
     if (!clicked) {
       const candidates = await page.evaluate(() => [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
-        .map((el) => ({ el, text: (el.innerText || el.textContent || el.value || '').replace(/\\s+/g, ' ').trim() }))
+        .map((el) => ({ el, text: (el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim() }))
         .filter((x) => x.text && /next|let'?s get started|got it|done/i.test(x.text)));
       console.log('[ddg-mail] clickableCandidates=' + JSON.stringify(candidates.map((x) => ({
         tag: x.el.tagName, text: x.text, href: x.el.getAttribute('href'), class: x.el.className,
@@ -872,8 +883,8 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
     if (!/quack\\.duckduckgo\\.com/i.test(response.url())) return;
     const headers = await response.allHeaders().catch(() => ({}));
     const body = await response.text().catch(() => '');
-    const candidate = String(headers.authorization || '').replace(/^Bearer\\s+/i, '')
-      || (String(body).match(/"(?:accessToken|access_token|token)"\\s*:\\s*"([^"]+)"/i) || [])[1] || '';
+    const candidate = String(headers.authorization || '').replace(/^Bearer\s+/i, '')
+      || (String(body).match(/"(?:accessToken|access_token|token)"\s*:\s*"([^"]+)"/i) || [])[1] || '';
     if (candidate && candidate.length > 20) {
       signupState.networkToken = candidate;
       signupState.networkTokenSource = 'network';
