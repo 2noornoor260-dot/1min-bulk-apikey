@@ -746,6 +746,17 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   }
   await sleep(1500);
   await checkForRateLimit(page);
+  let afterActivationNextClicked = false;
+  for (let step = 0; step < 4; step++) {
+    const textNow = await bodyText(page);
+    if (/is yours!/i.test(textNow) || /welcome|email protection/i.test(textNow)) {
+      const clicked = await clickText(page, /^(Next|Let's get started)$/i, { timeoutMs: 5000, required: false });
+      if (!clicked) break;
+      afterActivationNextClicked = true;
+      await sleep(1000);
+    } else break;
+  }
+  console.log('[ddg-mail] afterActivationNextClicked=' + afterActivationNextClicked);
   console.log('[ddg-mail] afterActivation text=' + (await bodyText(page)).slice(0, 500));
 
   const enterAddress = await bodyText(page);
@@ -759,8 +770,10 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await clickText(page, /^Done$/i, { timeoutMs: 10000, required: false });
   await checkForRateLimit(page);
 
-  const access = await captureAccessToken(page);
-  console.log('[ddg] accessTokenCaptured=' + Boolean(access) + ' tokenLength=' + (access ? access.value.length : 0));
+  const storageAccess = await captureAccessToken(page);
+  const access = storageAccess || (signupState.networkToken ? { key: 'network', value: signupState.networkToken } : null);
+  console.log('[ddg] accessTokenCaptured=' + Boolean(access) + ' tokenLength=' + (access ? access.value.length : 0)
+    + ' source=' + (storageAccess ? 'storage' : (signupState.networkToken ? signupState.networkTokenSource : 'none')));
 
   let privateAddress = '';
   for (let attempt = 0; attempt < 2 && !privateAddress; attempt++) {
@@ -819,11 +832,22 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
   });
   await waitForDuckExtension(context, manifest);
   const page = context.pages()[0] || await context.newPage();
-  const signupState = { response: null, failure: null, captchaRequired: false, captchaSolved: false };
+  const signupState = { response: null, failure: null, captchaRequired: false, captchaSolved: false, networkToken: null, networkTokenSource: '' };
   page.on('console', (message) => {
     if (message.type() === 'error') console.error('[ddg] console.error=' + message.text());
   });
   page.on('pageerror', (error) => console.error('[ddg] pageerror=' + error.message));
+  page.on('response', async (response) => {
+    if (!/quack\\.duckduckgo\\.com/i.test(response.url())) return;
+    const headers = await response.allHeaders().catch(() => ({}));
+    const body = await response.text().catch(() => '');
+    const candidate = String(headers.authorization || '').replace(/^Bearer\\s+/i, '')
+      || (String(body).match(/"(?:accessToken|access_token|token)"\\s*:\\s*"([^"]+)"/i) || [])[1] || '';
+    if (candidate && candidate.length > 20) {
+      signupState.networkToken = candidate;
+      signupState.networkTokenSource = 'network';
+    }
+  });
   page.on('response', async (response) => {
     const url = response.url().split('?')[0];
     if (url === DDG_SIGNUP_URL && response.request().method() === 'POST') {
