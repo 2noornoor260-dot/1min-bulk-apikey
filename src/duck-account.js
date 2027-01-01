@@ -701,7 +701,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
       };
       console.error('[ddg-signup] status=' + response.status() + ' statusText=' + response.statusText()
         + ' body=' + safeBody + ' requestHeaders=' + JSON.stringify(safeHeaders));
-      const captcha401 = response.status() === 401 && /"error"\\s*:\\s*"rc"/i.test(safeBody);
+      const captcha401 = response.status() === 401 && /"error"\s*:\s*"rc"/i.test(safeBody);
       if ((response.status() < 200 || response.status() >= 300) && !captcha401) {
         const reason = safeBody || response.statusText() || 'no response body';
         signupState.failure = new Error('DuckDuckGo signup rejected HTTP ' + response.status() + ': ' + reason.slice(0, 500));
