@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+const DEBUG = process.env.DEBUG_DIAGNOSTICS === '1';
 const fs = require('fs');
 const crypto = require('crypto');
 
@@ -161,9 +162,9 @@ async function collectSlideDom(targetFrame, attempt) {
       },
     };
   });
-  console.log(`[slide] attempt=${attempt} dom-root:`, JSON.stringify({ box: dom.rootBox, cls: dom.rootClass, html: dom.rootOuterHTML }));
-  for (const el of dom.elements) console.log(`[slide] attempt=${attempt} dom-el:`, JSON.stringify(el));
-  console.log(`[slide] attempt=${attempt} dom-key:`, JSON.stringify(dom.key));
+  if (DEBUG) console.log(`[slide] attempt=${attempt} dom-root:`, JSON.stringify({ box: dom.rootBox, cls: dom.rootClass, html: dom.rootOuterHTML }));
+  if (DEBUG) for (const el of dom.elements) console.log(`[slide] attempt=${attempt} dom-el:`, JSON.stringify(el));
+  if (DEBUG) console.log(`[slide] attempt=${attempt} dom-key:`, JSON.stringify(dom.key));
   return dom;
 }
 
@@ -1159,6 +1160,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     ],
   });
   let page;
+  browser.on('page', async (p) => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) await p.close().catch(() => {}); else p.once('framenavigated', () => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) p.close().catch(() => {}); }); });
   try {
     page = await browser.newPage();
     console.log('[config] mail=DropMail');
@@ -1259,15 +1261,15 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
         checkboxCandidate: human.checkboxCandidate,
         fallbackClick: human.fallbackClick,
       }));
-      console.log('[debug] I am human element outerHTML:', human.elementOuterHTML + (human.elementOuterHTMLLength > human.elementOuterHTML.length ? ' ...[truncated total ' + human.elementOuterHTMLLength + ']' : ''));
-      console.log('[debug] I am human parent outerHTML:', human.parentOuterHTML ? human.parentOuterHTML + (human.parentOuterHTMLLength > human.parentOuterHTML.length ? ' ...[truncated total ' + human.parentOuterHTMLLength + ']' : '') : 'null');
+      if (DEBUG) console.log('[debug] I am human element outerHTML:', human.elementOuterHTML + (human.elementOuterHTMLLength > human.elementOuterHTML.length ? ' ...[truncated total ' + human.elementOuterHTMLLength + ']' : ''));
+      if (DEBUG) console.log('[debug] I am human parent outerHTML:', human.parentOuterHTML ? human.parentOuterHTML + (human.parentOuterHTMLLength > human.parentOuterHTML.length ? ' ...[truncated total ' + human.parentOuterHTMLLength + ']' : '') : 'null');
       console.log('[debug] modal shadowHosts:', JSON.stringify(human.shadowHosts));
     } else {
       console.log('[debug] I am human: not found', JSON.stringify({ searchScope: human.searchScope, modalFound: human.modalFound, modalRect: human.modalRect, shadowHosts: human.shadowHosts }));
     }
 
     if (human.found) {
-      await page.screenshot({ path: 'debug-before-human-click.png', fullPage: false }).catch(() => {});
+      if (DEBUG) await page.screenshot({ path: 'debug-before-human-click.png', fullPage: false }).catch(() => {});
       const modalBefore = await page.evaluate(() => ({ modalStillVisible: Boolean(document.querySelector('[role="dialog"], .ant-modal, .modal')), url: location.href, activeElement: document.activeElement?.outerHTML?.slice(0,300) || '' }));
       console.log('[debug] before human click:', JSON.stringify(modalBefore));
       const checkbox = page.locator('.tencent-captcha-dy__robot-left-checkBox').first();
@@ -1278,7 +1280,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       } else {
         throw new Error('I am human checkbox locator not visible');
       }
-      await page.screenshot({ path: 'debug-after-human-click.png', fullPage: false }).catch(() => {});
+      if (DEBUG) await page.screenshot({ path: 'debug-after-human-click.png', fullPage: false }).catch(() => {});
     } else {
       console.log('[debug] clicking I am human: skipped (not found)');
     }
@@ -1299,7 +1301,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] after click text:', afterClick.modalText);
     console.log('[debug] after click flags:', JSON.stringify({ hasHuman: afterClick.hasHuman, hasSlidePuzzle: afterClick.hasSlidePuzzle, modalStillVisible: Boolean(await page.locator('[role="dialog"], .ant-modal, .modal').count().catch(() => 0)), url: page.url(), activeElement: await page.evaluate(() => document.activeElement?.outerHTML?.slice(0,300) || '') }));
     try {
-      await page.screenshot({ path: 'debug-after-click.png' });
+      if (DEBUG) await page.screenshot({ path: 'debug-after-click.png' });
       console.log('[debug] screenshot saved: debug-after-click.png');
     } catch (err) {
       console.log('[debug] screenshot failed:', err.message);
@@ -1310,7 +1312,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     for (let round = 0; round < 2; round++) {
       await waitAndSolveCaptcha(page);
       try {
-        await page.screenshot({ path: 'debug-after-captcha.png' });
+        if (DEBUG) await page.screenshot({ path: 'debug-after-captcha.png' });
         console.log('[debug] screenshot saved: debug-after-captcha.png');
       } catch (err) {
         console.log('[debug] captcha screenshot failed:', err.message);
@@ -1420,7 +1422,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
   } catch (err) {
     if (page) {
       try {
-        await page.screenshot({ path: 'debug-fail.png', fullPage: true });
+        if (DEBUG) await page.screenshot({ path: 'debug-fail.png', fullPage: true });
         console.log('[debug] url:', redactDuckUrl(page.url()));
         const bodyText = await page.evaluate(() => (document.body ? document.body.innerText : ''));
         console.log('[debug] body:', bodyText.slice(0, 500));
@@ -1447,7 +1449,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
   let captchaAppeared = false;
   let captchaSolved = false;
   let modalSubmitEnabledAfterCaptcha = false;
-  const shot = async (name, fullPage = false) => { try { await page.screenshot({ path: name, fullPage }); } catch {} };
+  const shot = async (name, fullPage = false) => { if (!DEBUG) return; try { await page.screenshot({ path: name, fullPage }); } catch {} };
 
   const closeTour = async () => {
     const first = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
