@@ -6,6 +6,7 @@ const path = require('path');
 const { solveCaptcha } = require('./solver');
 
 const DDG_HOME = 'https://duckduckgo.com/email';
+const DDG_SIGNUP_URL = 'https://quack.duckduckgo.com/api/auth/signup';
 const DDG_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function sleep(ms) {
@@ -556,7 +557,14 @@ async function waitForDuckExtension(context, manifest, timeoutMs = 15000) {
   throw new Error('DuckDuckGo extension did not load a chrome-extension:// service worker or background page');
 }
 
-async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
+async function waitForSignupResponse(signupState, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && !signupState.response) await sleep(100);
+  if (signupState.failure) throw signupState.failure;
+  return signupState.response;
+}
+
+async function createOneDuckAccount({ page, mailClient, session, timeoutMs, signupState }) {
   const dropAddress = await mailClient.extendedAddress(session, { prefix: 'ddg' });
   const duckName = randomName();
   const duckAddress = duckName + '@duck.com';
@@ -570,6 +578,9 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs }) {
   await handleDuckCaptcha(page, timeoutMs);
   await checkForRateLimit(page);
   await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
+  await sleep(700);
+  await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
+  await waitForSignupResponse(signupState, 10000);
   await checkForRateLimit(page);
 
   const confirmation = await mailClient.poll(session.id, {
@@ -659,16 +670,44 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
   });
   await waitForDuckExtension(context, manifest);
   const page = context.pages()[0] || await context.newPage();
+  const signupState = { response: null, failure: null };
   page.on('console', (message) => {
     if (message.type() === 'error') console.error('[ddg] console.error=' + message.text());
   });
   page.on('pageerror', (error) => console.error('[ddg] pageerror=' + error.message));
-  page.on('response', (response) => {
+  page.on('response', async (response) => {
+    const url = response.url().split('?')[0];
+    if (url === DDG_SIGNUP_URL && response.request().method() === 'POST') {
+      const headers = await response.request().allHeaders().catch(() => ({}));
+      const body = await response.text().catch((error) => '[unreadable response body: ' + error.message + ']');
+      const safeBody = String(body || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+      const safeHeaders = {
+        authorizationPresent: Boolean(headers.authorization),
+        cookiePresent: Boolean(headers.cookie),
+        contentTypePresent: Boolean(headers['content-type']),
+        originPresent: Boolean(headers.origin),
+        refererPresent: Boolean(headers.referer),
+      };
+      signupState.response = {
+        status: response.status(),
+        statusText: response.statusText(),
+        body: safeBody,
+        headers: safeHeaders,
+      };
+      console.error('[ddg-signup] status=' + response.status() + ' statusText=' + response.statusText()
+        + ' body=' + safeBody + ' requestHeaders=' + JSON.stringify(safeHeaders));
+      if (response.status() < 200 || response.status() >= 300) {
+        const reason = safeBody || response.statusText() || 'no response body';
+        signupState.failure = new Error('DuckDuckGo signup rejected HTTP ' + response.status() + ': ' + reason.slice(0, 500));
+      }
+    }
     if (response.status() >= 400) console.error('[ddg] network status=' + response.status() + ' url=' + response.url());
   });
   try {
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const account = await createOneDuckAccount({ page, mailClient, session, timeoutMs });
+      signupState.response = null;
+      signupState.failure = null;
+      const account = await createOneDuckAccount({ page, mailClient, session, timeoutMs, signupState });
       if (!usedPrivateAddresses.has(account.privateAddress)) {
         usedPrivateAddresses.add(account.privateAddress);
         return account;
