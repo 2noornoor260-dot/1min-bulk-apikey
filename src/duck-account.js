@@ -626,12 +626,26 @@ async function handleDuckCaptcha(page, timeoutMs, signupState) {
   throw new Error('Duck captcha did not clear after 5 rounds');
 }
 
-function extractConfirmation(text) {
-  const value = String(text || '');
-  const url = value.match(/https:\/\/[^\\s<>"']*duckduckgo\\.com[^\\s<>"']*/i);
-  const labeled = value.match(/(?:passphrase|one[- ]time passphrase|verification code|otp)\\s*(?:is|:)?\\s*([A-Za-z0-9][A-Za-z0-9 -]{3,31})/i);
-  const code = labeled ? labeled[1].trim() : (value.match(/\\b(\\d{4,8})\\b/) || [])[1] || '';
-  return { url: url ? url[0].replace(/&amp;/g, '&') : '', code, rawText: value.slice(0, 1200) };
+function extractConfirmation(text, html = '') {
+  const clean = (value) => String(value || '')
+    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')
+    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')
+    .replace(/<head[\\s\\S]*?<\\/head>/gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+  const visible = clean(text);
+  const source = String(html || '') + ' ' + visible;
+  const links = [...source.matchAll(/href\\s*=\\s*["']([^"']+)["']/gi)].map((m) => m[1])
+    .concat([...source.matchAll(/https:\\/\\/[^\\s<>"']+/gi)].map((m) => m[0]))
+    .map((value) => value.replace(/&amp;/gi, '&'));
+  const url = links.find((value) => /^https:\\/\\/duckduckgo\\.com\\/email\\//i.test(value) || /(?:confirm|verify|signup|duck\\.com)/i.test(value)) || '';
+  const labeled = visible.match(/(?:passphrase|one[- ]time passphrase|verification code|otp)\\s*(?:is|:)?\\s*([A-Za-z][A-Za-z -]{3,48})/i);
+  const numeric = visible.match(/\\b\\d{4,8}\\b/);
+  const code = labeled ? labeled[1].trim() : (numeric ? numeric[0] : '');
+  const hosts = links.map((value) => { try { return new URL(value).hostname; } catch { return ''; } }).filter(Boolean);
+  console.log('[ddg-mail] hasText=' + Boolean(text) + ' hasHtml=' + Boolean(html) + ' textLen=' + visible.length + ' htmlLen=' + String(html || '').length + ' linkCount=' + links.length + ' url=' + Boolean(url) + ' code=' + Boolean(code));
+  if (!url && !code) console.log('[ddg-mail] linkHosts=' + JSON.stringify([...new Set(hosts)]));
+  return { url, code, rawText: visible.slice(0, 200) };
 }
 
 async function captureAccessToken(page) {
@@ -713,8 +727,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     timeoutMs: 120000,
     startedAt,
     targetAddresses: [dropAddress, session.address],
-    matcher: ({ text }) => /duckduckgo|duck address|confirm|verify|passphrase|one-time/i.test(text)
-      ? { confirmation: extractConfirmation(text), rawText: String(text || '').slice(0, 1200) } : null,
+    matcher: ({ text, html }) => /duckduckgo|duck address|confirm|verify|passphrase|one-time/i.test(text) ? { confirmation: extractConfirmation(text, html) } : null,
   });
   console.log('[ddg-mail] polling received url=' + Boolean(confirmation.confirmation.url)
     + ' code=' + Boolean(confirmation.confirmation.code)
