@@ -401,12 +401,12 @@ async function openDuckEmail(page, timeoutMs) {
   let lastError = null;
   for (const url of urls) {
     try {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: timeoutMs });
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
     } catch (error) {
       lastError = error;
       await sleep(1500);
     }
-    await page.waitForFunction(() => document.body && document.body.innerText.trim().length > 0, { timeout: 15000 }).catch(() => {});
+    await page.waitForFunction(() => document.body && document.body.innerText.trim().length > 0, { timeout: 3000 }).catch(() => {});
     for (const pattern of [/get\s*started/i, /start.*email protection/i, /try.*email protection/i, /create.*duck address/i, /enable.*email protection/i]) {
       if (await clickText(page, pattern, { timeoutMs: 5000, required: false })) return;
     }
