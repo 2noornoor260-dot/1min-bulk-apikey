@@ -746,15 +746,31 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   }
   await sleep(1500);
   await checkForRateLimit(page);
+  await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
-  for (let step = 0; step < 4; step++) {
+  for (let step = 0; step < 6; step++) {
     const textNow = await bodyText(page);
-    if (/is yours!/i.test(textNow) || /welcome|email protection/i.test(textNow)) {
-      const clicked = await clickText(page, /^(Next|Let's get started)$/i, { timeoutMs: 5000, required: false });
-      if (!clicked) break;
-      afterActivationNextClicked = true;
-      await sleep(1000);
-    } else break;
+    if (!/is yours!|welcome|email protection|let's get started/i.test(textNow)) break;
+    let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 5000, required: false });
+    if (!clicked) {
+      const candidates = await page.evaluate(() => [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
+        .map((el) => ({ el, text: (el.innerText || el.textContent || el.value || '').replace(/\\s+/g, ' ').trim() }))
+        .filter((x) => x.text && /next|let'?s get started|got it|done/i.test(x.text)));
+      console.log('[ddg-mail] clickableCandidates=' + JSON.stringify(candidates.map((x) => ({
+        tag: x.el.tagName, text: x.text, href: x.el.getAttribute('href'), class: x.el.className,
+      }))));
+      clicked = await page.evaluate(() => {
+        const el = [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
+          .find((node) => /next|let'?s get started|got it|done/i.test((node.innerText || node.textContent || node.value || '').trim()));
+        if (!el) return false;
+        el.click();
+        return true;
+      }).catch(() => false);
+    }
+    if (!clicked) break;
+    afterActivationNextClicked = true;
+    await sleep(1200);
+    await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
   }
   console.log('[ddg-mail] afterActivationNextClicked=' + afterActivationNextClicked);
   console.log('[ddg-mail] afterActivation text=' + (await bodyText(page)).slice(0, 500));
