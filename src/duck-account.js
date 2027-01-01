@@ -237,8 +237,7 @@ async function clickContinueAndDiagnose(page) {
     locatorError = error.message;
     console.error('[ddg-continue] locator.click failed=' + locatorError);
   }
-  await sleep(1200);
-  let after = await duckPageSnapshot(page);
+  let after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
   let afterPages = page.context().pages().length;
   let changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
   if (!changed) {
@@ -246,8 +245,7 @@ async function clickContinueAndDiagnose(page) {
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     console.log('[ddg-continue] mouseFallback=' + JSON.stringify(point));
     await page.mouse.click(point.x, point.y);
-    await sleep(1500);
-    after = await duckPageSnapshot(page);
+    after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
     afterPages = page.context().pages().length;
     changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
   }
@@ -274,6 +272,18 @@ async function duckPageSnapshot(page) {
   };
 }
 
+async function waitForDuckPageChange(page, before, timeoutMs = 1500, pollMs = 150) {
+  const deadline = Date.now() + timeoutMs;
+  let after = await duckPageSnapshot(page);
+  while (Date.now() < deadline) {
+    const pages = page.context().pages().length;
+    if (before.url !== after.url || before.text !== after.text || pages !== before.pages) return after;
+    await sleep(pollMs);
+    after = await duckPageSnapshot(page);
+  }
+  return after;
+}
+
 async function clickNextIfPresent(page) {
   const button = page.getByRole('button', { name: /^Next$/i }).first();
   if (await button.isVisible().catch(() => false)) {
@@ -298,8 +308,7 @@ async function clickNextIfPresent(page) {
       locatorError = error.message;
       console.error('[ddg-next] locator.click failed=' + locatorError);
     }
-    await sleep(1200);
-    let after = await duckPageSnapshot(page);
+    let after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
     let afterPages = page.context().pages().length;
     let changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
     if (!changed) {
@@ -308,8 +317,7 @@ async function clickNextIfPresent(page) {
         const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         console.log('[ddg-next] mouseFallback=' + JSON.stringify(point));
         await page.mouse.click(point.x, point.y);
-        await sleep(1500);
-        after = await duckPageSnapshot(page);
+        after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
         afterPages = page.context().pages().length;
         changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
       }
@@ -354,8 +362,7 @@ async function clickNextIfPresent(page) {
     const point = { x: domDetails.box.x + domDetails.box.width / 2, y: domDetails.box.y + domDetails.box.height / 2 };
     console.log('[ddg-next] mousePrimary=' + JSON.stringify(point));
     await page.mouse.click(point.x, point.y);
-    await sleep(1500);
-    const after = await duckPageSnapshot(page);
+    const after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
     const afterPages = page.context().pages().length;
     if (DEBUG) await page.screenshot({ path: 'debug-duck-after-next.png', fullPage: false }).catch(() => {});
     console.log('[ddg-next] after=' + JSON.stringify({
@@ -606,6 +613,7 @@ async function solveDuckGridCaptcha(page) {
   }
   await sleep(300);
   const before = await duckPageSnapshot(page);
+  const beforePages = page.context().pages().length;
   let clickedSubmit = false;
   for (const frame of page.frames()) {
     clickedSubmit = await frame.evaluate(() => {
@@ -619,7 +627,7 @@ async function solveDuckGridCaptcha(page) {
   }
   console.log('[ddg-captcha] submitClicked=' + clickedSubmit);
   if (!clickedSubmit) throw new Error('Duck captcha Submit button was not found/clicked');
-  await sleep(1500);
+  await waitForDuckPageChange(page, { ...before, pages: beforePages }, 1500, 150);
   const afterText = await bodyText(page);
   console.log('[ddg-captcha] afterSubmitText=' + afterText.slice(0, 220));
   if (/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(afterText)) {
@@ -637,10 +645,16 @@ async function handleDuckCaptcha(page, timeoutMs, signupState) {
       await logCaptchaDiagnostics(page.context(), 'captchaRequired but active page not found');
       throw new Error('Duck captcha required but no captcha prompt or Submit button was found in any tab/frame');
     }
-    await active.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
-    await solveDuckGridCaptcha(active);
-    solvedAny = true;
-    await active.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    if (DEBUG) await active.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
+    try {
+      await solveDuckGridCaptcha(active);
+      solvedAny = true;
+      if (DEBUG) await active.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    } catch (error) {
+      await active.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
+      await active.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+      throw error;
+    }
     signupState.captchaSolved = true;
     const after = await bodyText(active);
     if (/oops!\s*patience please/i.test(after)) throw rateLimitedError();
@@ -759,7 +773,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     + ' code=' + Boolean(confirmation.confirmation.code));
   if (confirmation.confirmation.url) {
     console.log('[ddg-mail] activation=opening-link same-context');
-    await page.goto(confirmation.confirmation.url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.goto(confirmation.confirmation.url, { waitUntil: 'commit', timeout: timeoutMs });
   } else if (confirmation.confirmation.code) {
     console.log('[ddg-mail] activation=entering-passphrase');
     await fillInput(page, confirmation.confirmation.code, 'passphrase|one.?time|verification|otp|code');
@@ -769,14 +783,19 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   } else {
     throw new Error('DropMail DuckDuckGo confirmation had no safe link or passphrase');
   }
-  await sleep(1500);
+  await page.waitForFunction(() => {
+    const text = document.body ? document.body.innerText : '';
+    return /Private Duck Address Generator/i.test(text)
+      || [...document.querySelectorAll('button,a,[role="button"]')].some((el) =>
+        /Generate Private Duck Address/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()));
+  }, { timeout: 1500, polling: 200 }).catch(() => {});
   await checkForRateLimit(page);
-  if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
+  if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation.png', fullPage: false }).catch(() => {});
   let afterActivationNextClicked = false;
   for (let step = 0; step < 6; step++) {
     const textNow = await bodyText(page);
     if (!/is yours!|welcome|email protection|let's get started/i.test(textNow)) break;
-    let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 5000, required: false });
+    let clicked = await clickText(page, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
     if (!clicked) {
       const candidates = await page.evaluate(() => [...document.querySelectorAll('a,button,[role="button"],.NewButton')]
         .map((el) => ({ el, text: (el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim() }))
@@ -794,7 +813,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     }
     if (!clicked) break;
     afterActivationNextClicked = true;
-    await sleep(1200);
+    await waitForDuckPageChange(page, { ...before, pages: beforePages });
     if (DEBUG) await page.screenshot({ path: 'debug-duck-after-activation-next-' + step + '.png', fullPage: false }).catch(() => {});
   }
   console.log('[ddg-mail] afterActivationNextClicked=' + afterActivationNextClicked);
@@ -806,9 +825,6 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     await clickContinue(page);
     await checkForRateLimit(page);
   }
-  await clickText(page, /is yours/i, { timeoutMs: 300, required: false });
-  await clickText(page, /^Next$/i, { timeoutMs: 300, required: false });
-  await clickText(page, /^Done$/i, { timeoutMs: 300, required: false });
   await checkForRateLimit(page);
 
   const storageAccess = await captureAccessToken(page);

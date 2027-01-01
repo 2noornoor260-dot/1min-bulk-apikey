@@ -1223,7 +1223,6 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] filled:', JSON.stringify(filledInfo));
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
 
-    await new Promise((r) => setTimeout(r, 2000));
     console.log('[step] closing onboarding if present');
     const onboarding = await dismissOnboarding(page);
     if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
@@ -1280,7 +1279,14 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       console.log('[debug] clicking I am human: skipped (not found)');
     }
 
-    await new Promise((r) => setTimeout(r, 3000));
+    await page.waitForFunction(() => {
+      const text = document.body ? document.body.innerText : '';
+      const checkboxVisible = [...document.querySelectorAll('.tencent-captcha-dy__robot-left-checkBox')].some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      return /Slide to complete the puzzle|unavailable or expired|Retry security check/i.test(text) || !checkboxVisible;
+    }, { timeout: 3000, polling: 150 }).catch(() => {});
     console.log('[debug] frames after click:', JSON.stringify(page.frames().map((f) => f.url())));
     const afterClick = await page.evaluate(() => {
       const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
@@ -1447,11 +1453,9 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
   const shot = async (name, fullPage = false) => { if (!DEBUG) return; try { if (DEBUG) await page.screenshot({ path: name, fullPage }); } catch {} };
 
   const closeTour = async () => {
-    const first = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
-    await new Promise((r) => setTimeout(r, 400));
-    const second = await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
+    await dismissOnboarding(page).catch(() => ({ found: false, closed: false }));
     const visible = await page.evaluate(() => /Workspace Management/i.test(document.body ? document.body.innerText : ''));
-    tourDismissed = !visible && (Boolean(first.found && first.closed) || Boolean(second.found && second.closed) || !visible);
+    tourDismissed = !visible;
     console.log('[login] tourDismissed=' + tourDismissed);
     return !visible;
   };
@@ -1524,8 +1528,6 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       console.log('[login] openLoginDiagnostic=' + JSON.stringify(state));
       throw new Error('step=open-login-modal: Log In/Sign in control not found within 8000ms');
     }
-    await new Promise(r=>setTimeout(r,700));
-    await closeTour();
     await page.waitForFunction(()=>document.querySelectorAll('input[placeholder*="email" i],input[type="email"]').length>0&&document.querySelectorAll('input[type="password"]').length>0,{timeout:20000}).catch(()=>{throw new Error('step=wait-login-modal: modal Email/Password not found');});
     const filled=await fillModal();
     const state=await modalState();
