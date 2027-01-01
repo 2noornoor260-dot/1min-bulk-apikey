@@ -9,7 +9,7 @@ model_name = "openai/clip-vit-base-patch32"
 processor = CLIPProcessor.from_pretrained(model_name)
 model = CLIPModel.from_pretrained(model_name)
 model.eval()
-    def classify(data):
+def classify(data):
     positive = [
     "a photo of a duck","a close-up photo of a duck","a duck swimming in water","a duck standing on grass",
     "a duck bill and head","a waterfowl duck","a wood duck","a mandarin duck","a mallard duck","a teal duck",
