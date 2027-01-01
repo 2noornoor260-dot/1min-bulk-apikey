@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 'use strict';
+const RUN_START = Date.now();
+const DEBUG = process.env.DEBUG_DIAGNOSTICS === '1';
+const _log = console.log.bind(console); console.log = (...args) => { const s=args.map(String).join(' '); if (!DEBUG && (/\[debug\]|outerHTML|scores=|dom-root|dom-el|dom-key/.test(s))) return; _log('[+' + (Date.now()-RUN_START) + 'ms] ' + s); };
 
 const fs = require('fs');
 
@@ -141,7 +144,9 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
   );
   if (!teamUuid) throw new Error('1min.ai signup returned no team uuid');
 
+  const passwordStart = Date.now();
   const password = await poll1minPassword(mailClient, session, [email], signupStartedAt);
+  const dropmailMs = Date.now() - passwordStart;
   const loginResult = await browserLoginAndMint({ email, password });
   const loginMs = Date.now() - totalStart - ddgMs - signupMs;
   console.log('[login] browserLoginStatus=' + loginResult.loginStatus + ' keyHttpStatus=' + loginResult.keyStatus + ' keyCreated=' + Boolean(loginResult.key));
@@ -157,7 +162,9 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
     throw new Error('1min.ai chat gate HTTP ' + gate.status);
   }
   const totalMs = Date.now() - totalStart;
-  console.log('[profile] ddgMs=' + ddgMs + ' clipMs=embedded dropmailMs=embedded signupMs=' + signupMs + ' loginMs=' + loginMs + ' keyMs=embedded totalMs=' + totalMs);
+  const clipMs = global.__clipMs || 0;
+  const keyMs = loginResult.keyMs || 0;
+  console.log('[profile] ddgMs=' + ddgMs + ' clipMs=' + clipMs + ' dropmailMs=' + dropmailMs + ' signupWaitEmailMs=' + dropmailMs + ' signupMs=' + signupMs + ' loginCaptchaMs=' + loginMs + ' loginMs=' + loginMs + ' keyMs=' + keyMs + ' totalMs=' + totalMs);
   return { email, key: loginResult.key, teamId: loginResult.teamId, box: session.id, index };
 }
 
