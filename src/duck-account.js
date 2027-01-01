@@ -237,17 +237,17 @@ async function clickContinueAndDiagnose(page) {
     locatorError = error.message;
     console.error('[ddg-continue] locator.click failed=' + locatorError);
   }
-  let after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
+  let changed = await waitForDuckReviewReady(page);
+  let after = await duckPageSnapshot(page);
   let afterPages = page.context().pages().length;
-  let changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
   if (!changed) {
     const box = details.box;
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     console.log('[ddg-continue] mouseFallback=' + JSON.stringify(point));
     await page.mouse.click(point.x, point.y);
-    after = await waitForDuckPageChange(page, { ...before, pages: beforePages });
+    changed = await waitForDuckReviewReady(page);
+    after = await duckPageSnapshot(page);
     afterPages = page.context().pages().length;
-    changed = before.url !== after.url || before.text !== after.text || afterPages !== beforePages;
   }
   if (DEBUG) await page.screenshot({ path: 'debug-duck-after-continue.png', fullPage: false }).catch(() => {});
   console.log('[ddg-continue] after=' + JSON.stringify({
@@ -261,6 +261,7 @@ async function clickContinueAndDiagnose(page) {
     locatorError,
     text: after.text,
   }));
+  if (!changed) throw new Error('DuckDuckGo review page did not become ready after Continue');
   return changed;
 }
 
@@ -282,6 +283,18 @@ async function waitForDuckPageChange(page, before, timeoutMs = 1500, pollMs = 15
     after = await duckPageSnapshot(page);
   }
   return after;
+}
+
+async function waitForDuckReviewReady(page, timeoutMs = 15000) {
+  return page.waitForFunction(() => {
+    if (!/\/email\/review\/?$/.test(location.pathname)) return false;
+    return [...document.querySelectorAll('button,a,[role="button"]')].some((el) => {
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+        && /^This is correct$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+    });
+  }, { timeout: timeoutMs, polling: 150 }).then(() => true).catch(() => false);
 }
 
 async function clickNextIfPresent(page) {
@@ -389,6 +402,7 @@ async function advanceDuckWelcome(page) {
     })).catch(() => false);
     if (hasInput) return true;
     if (!await clickNextIfPresent(page)) break;
+    if (step < 2) await sleep(1500);
   }
   return page.evaluate(() => [...document.querySelectorAll('input,textarea')].some((el) => {
     const box = el.getBoundingClientRect();
@@ -742,11 +756,15 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   const startedAt = Date.now();
 
   await openDuckEmail(page, timeoutMs);
+  signupState.timingStartedAt = Date.now();
   await advanceDuckWelcome(page);
   await checkForRateLimit(page);
   await fillChooseAddressInputs(page, duckName, dropAddress);
   await clickContinueAndDiagnose(page);
-  await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
+  await sleep(Math.max(1300, 5500 - (Date.now() - signupState.timingStartedAt)));
+  console.log('[ddg-review] click-confirm [+' + (Date.now() - signupState.timingStartedAt) + 'ms]');
+  const reviewClicked = await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
+  console.log('[ddg-review] click-confirm-result clicked=' + reviewClicked);
   await sleep(700);
   if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
   await waitForSignupResponse(signupState, 10000);
@@ -925,7 +943,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
         body: safeBody,
         headers: safeHeaders,
       };
-      console.error('[ddg-signup] status=' + response.status() + ' statusText=' + response.statusText()
+      console.error('[ddg-signup] [+' + (Date.now() - (signupState.timingStartedAt || Date.now())) + 'ms] status=' + response.status() + ' statusText=' + response.statusText()
         + ' body=' + safeBody + ' requestHeaders=' + JSON.stringify(safeHeaders));
       const captcha401 = response.status() === 401 && /"error"\s*:\s*"rc"/i.test(safeBody);
       if (captcha401) signupState.captchaRequired = true;
@@ -933,7 +951,7 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
         const reason = safeBody || response.statusText() || 'no response body';
         signupState.failure = new Error('DuckDuckGo signup rejected HTTP ' + response.status() + ': ' + reason.slice(0, 500));
       } else if (captcha401) {
-        console.error('[ddg-signup] HTTP 401 rc is a captcha challenge; continuing to solve the visible duck grid');
+        console.error('[ddg-signup] [+' + (Date.now() - (signupState.timingStartedAt || Date.now())) + 'ms] HTTP 401 rc is a captcha challenge; continuing to solve the visible duck grid');
       }
     }
     if (response.status() >= 400) console.error('[ddg] network status=' + response.status() + ' url=' + response.url());
