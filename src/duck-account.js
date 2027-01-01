@@ -501,14 +501,19 @@ async function solveDuckGridCaptcha(page) {
 }
 
 async function handleDuckCaptcha(page, timeoutMs) {
-  let text = await checkForRateLimit(page);
-  if (!/select all squares containing a duck/i.test(text)) return false;
-  await page.screenshot({ path: 'debug-duck-captcha.png' }).catch(() => {});
-  await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
-  await sleep(1200);
-  text = await checkForRateLimit(page);
-  if (/select all squares containing a duck/i.test(text)) await solveDuckGridCaptcha(page);
-  return true;
+  let solvedAny = false;
+  for (let round = 0; round < 5; round++) {
+    const text = await checkForRateLimit(page);
+    if (!/select all squares containing a duck/i.test(text)) return solvedAny;
+    await page.screenshot({ path: 'debug-duck-captcha.png', fullPage: false }).catch(() => {});
+    await solveDuckGridCaptcha(page);
+    solvedAny = true;
+    await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+    const after = await checkForRateLimit(page);
+    if (!/select all squares containing a duck/i.test(after)) return true;
+  }
+  await page.screenshot({ path: 'debug-duck-after-captcha.png', fullPage: false }).catch(() => {});
+  throw new Error('Duck captcha did not clear after 5 rounds');
 }
 
 function extractConfirmation(text) {
@@ -696,9 +701,12 @@ async function createDuckAccount({ mailClient, session, usedPrivateAddresses = n
       };
       console.error('[ddg-signup] status=' + response.status() + ' statusText=' + response.statusText()
         + ' body=' + safeBody + ' requestHeaders=' + JSON.stringify(safeHeaders));
-      if (response.status() < 200 || response.status() >= 300) {
+      const captcha401 = response.status() === 401 && /"error"\\s*:\\s*"rc"/i.test(safeBody);
+      if ((response.status() < 200 || response.status() >= 300) && !captcha401) {
         const reason = safeBody || response.statusText() || 'no response body';
         signupState.failure = new Error('DuckDuckGo signup rejected HTTP ' + response.status() + ': ' + reason.slice(0, 500));
+      } else if (captcha401) {
+        console.error('[ddg-signup] HTTP 401 rc is a captcha challenge; continuing to solve the visible duck grid');
       }
     }
     if (response.status() >= 400) console.error('[ddg] network status=' + response.status() + ' url=' + response.url());
