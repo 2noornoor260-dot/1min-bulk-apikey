@@ -30,12 +30,12 @@ function collectStrings(value, out = []) {
 
 function htmlToVisibleText(value) {
   return String(value || '')
-    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')
-    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')
-    .replace(/<head[\\s\\S]*?<\\/head>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
     .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
-    .replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+    .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 function messageText(message) {
   return htmlToVisibleText([message.text || '', message.html || ''].join(' '));
