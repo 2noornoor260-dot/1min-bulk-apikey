@@ -3,6 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const childProcess = require('child_process');
 const { solveCaptcha } = require('./solver');
 
 const DDG_HOME = 'https://duckduckgo.com/email';
@@ -500,6 +501,18 @@ async function activeDuckCaptchaPage(page, timeoutMs = 20000) {
   return null;
 }
 
+async function classifyDuckTilesLocal(imageB64s) {
+  const script = path.join(process.cwd(), 'scripts', 'duck_clip_classifier.py');
+  if (!fs.existsSync(script)) throw new Error('local classifier script is unavailable');
+  const result = childProcess.execFileSync('python3', [script], {
+    input: JSON.stringify(imageB64s),
+    encoding: 'utf8',
+    timeout: 120000,
+    maxBuffer: 1024 * 1024,
+  });
+  return JSON.parse(result);
+}
+
 async function solveDuckGridCaptcha(page) {
   const text = await bodyText(page);
   if (!/select all squares containing a duck|unfortunately, bots use duckduckgo too/i.test(text)
@@ -507,34 +520,31 @@ async function solveDuckGridCaptcha(page) {
   const boxes = await locateCaptchaTiles(page);
   console.log('[ddg-captcha] tileCount=' + boxes.length + ' selector=visible square elements near captcha prompt');
   if (boxes.length !== 9) throw new Error('Duck captcha found but 9 tiles were not isolated');
-  const picks = [];
-  for (let i = 0; i < boxes.length; i++) {
-    const box = boxes[i];
-    const clip = {
-      x: Math.max(0, Math.floor(box.x)),
-      y: Math.max(0, Math.floor(box.y)),
-      width: Math.max(1, Math.ceil(box.width)),
-      height: Math.max(1, Math.ceil(box.height)),
-    };
-    const imageB64 = (await page.screenshot({ clip })).toString('base64');
-    let answer = '';
-    try {
-      const solved = await solveCaptcha({
-        type: 'image',
-        imageB64,
-        url: page.url(),
-        log: () => {},
-      }, {
-        instruction: 'Classify this isolated DuckDuckGo captcha tile. Return only JSON {"containsDuck":true} or {"containsDuck":false}. Do not guess from surrounding tiles.',
-      });
-      answer = solved.token || '';
-    } catch (error) {
-      throw new Error('Duck captcha image classification failed: ' + String(error.message || error).slice(0, 180));
-    }
-    let parsed = null;
-    try { parsed = JSON.parse(answer.trim()); } catch {}
-    if (parsed && parsed.containsDuck === true) picks.push(i);
+  const images = [];
+  for (const box of boxes) {
+    const clip = { x: Math.max(0, Math.floor(box.x)), y: Math.max(0, Math.floor(box.y)),
+      width: Math.max(1, Math.ceil(box.width)), height: Math.max(1, Math.ceil(box.height)) };
+    images.push((await page.screenshot({ clip })).toString('base64'));
   }
+  let result;
+  try {
+    result = await classifyDuckTilesLocal(images);
+    console.log('[ddg-captcha] classifier=local-clip scores=' + JSON.stringify(result.scores));
+  } catch (localError) {
+    console.log('[ddg-captcha] classifier=local-unavailable reason=' + String(localError.message || localError));
+    result = { scores: [], selectedIndices: [] };
+    for (let i = 0; i < images.length; i++) {
+      try {
+        const solved = await solveCaptcha({ type: 'image', imageB64: images[i], url: page.url(), log: () => {} },
+          { instruction: 'Classify this isolated DuckDuckGo captcha tile. Return only JSON {"containsDuck":true} or {"containsDuck":false}.' });
+        const parsed = JSON.parse((solved.token || '').trim());
+        if (parsed.containsDuck === true) result.selectedIndices.push(i);
+      } catch (error) {
+        throw new Error('Duck captcha local and VLM classifiers failed: ' + String(error.message || error).slice(0, 220));
+      }
+    }
+  }
+  const picks = result.selectedIndices || [];
   console.log('[ddg-captcha] selectedIndices=' + JSON.stringify(picks));
   for (const index of picks) {
     const box = boxes[index];
