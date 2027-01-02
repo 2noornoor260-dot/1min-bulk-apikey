@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 const SIGNUP_URL = (typeof process.env.SIGNUP_URL === 'string' && process.env.SIGNUP_URL.trim())
   ? process.env.SIGNUP_URL.trim()
-  : 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
+  : 'https://1min.ai?aff=K&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
 const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
 
 function sleep(ms) {
@@ -15,6 +15,8 @@ function sleep(ms) {
 
 const DIAGNOSTIC_SCREENSHOTS = process.env.DIAGNOSTIC_SCREENSHOTS === '1';
 const DIAGNOSTIC_UI_ERROR_PREFIX = '__1MIN_UI_ERROR__:';
+const DIAGNOSTIC_UI_ERROR_TEXTS = new Set();
+let DIAGNOSTIC_UI_ERROR_SCREENSHOTS = 0;
 
 function sanitizeDiagnosticText(value) {
   return String(value || '')
@@ -56,40 +58,32 @@ async function captureDiagnosticScreenshot(page, filePath) {
 
 async function installDiagnosticMonitors(page, defaultPhase) {
   if (!DIAGNOSTIC_SCREENSHOTS) return { captureVisibleError: async () => false };
-  const counts = new Map();
-  const recent = new Map();
   const capture = async (phase, rawText) => {
     const text = sanitizeDiagnosticText(rawText);
-    const now = Date.now();
-    if (text) {
-      const previous = recent.get(phase);
-      if (previous && previous.text === text && now - previous.at < 1200) return true;
-      recent.set(phase, { text, at: now });
-      console.log('[ui-error] phase=' + phase + ' text=' + JSON.stringify(text));
-    }
-    const next = (counts.get(phase) || 0) + 1;
-    counts.set(phase, next);
-    await captureDiagnosticScreenshot(page, 'err-' + phase + '-toast-' + String(next).padStart(2, '0') + '.png');
-    return Boolean(text);
+    if (!text || /^loading(?:\.{3}|…)?$/i.test(text)
+      || /^verification passed\.?$/i.test(text)
+      || /^verification failed\. try again\.?$/i.test(text)
+      || DIAGNOSTIC_UI_ERROR_TEXTS.has(text)
+      || DIAGNOSTIC_UI_ERROR_SCREENSHOTS >= 3) return Boolean(text);
+    DIAGNOSTIC_UI_ERROR_TEXTS.add(text);
+    console.log('[ui-error] phase=' + phase + ' text=' + JSON.stringify(text));
+    DIAGNOSTIC_UI_ERROR_SCREENSHOTS += 1;
+    const number = String(DIAGNOSTIC_UI_ERROR_SCREENSHOTS).padStart(2, '0');
+    await captureDiagnosticScreenshot(page, 'err-' + phase + '-toast-' + number + '.png');
+    return true;
   };
   const captureVisibleError = async (phase) => {
     const text = await page.evaluate(() => {
-      const selector = '.ant-message-error,.ant-message-notice,.ant-notification-notice-error,.ant-alert-error,[role="alert"]';
+      const selector = '.ant-message-error,.ant-notification-notice-error,.ant-alert-error';
       const visible = (element) => {
         const rect = element.getBoundingClientRect();
         const style = getComputedStyle(element);
         return rect.width > 0 && rect.height > 0 && style.display !== 'none'
           && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
       };
-      const selected = [...document.querySelectorAll(selector)].filter(visible)
+      return [...document.querySelectorAll(selector)].filter(visible)
         .map((element) => (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim())
-        .filter(Boolean);
-      if (selected.length) return selected.join(' ').slice(0, 500);
-      const pattern = /couldn't complete your signup|try again after|unusually high signup traffic|too many|rate limit|error|failed|invalid/i;
-      return (document.body ? document.body.innerText : '').split(/\n+/)
-        .map((line) => line.replace(/\s+/g, ' ').trim())
-        .filter((line) => line && pattern.test(line))
-        .slice(0, 3).join(' ').slice(0, 500);
+        .filter(Boolean).join(' ').slice(0, 500);
     }).catch(() => '');
     if (!text) return false;
     return capture(phase, text);
@@ -109,28 +103,21 @@ async function installDiagnosticMonitors(page, defaultPhase) {
       const install = () => {
         if (!document.documentElement || window.__oneMinDiagnosticObserver) return;
         let lastText = '';
-        let lastAt = 0;
         const scan = () => {
-          const selector = '.ant-message-error,.ant-message-notice,.ant-notification-notice-error,.ant-alert-error,[role="alert"]';
+          const selector = '.ant-message-error,.ant-notification-notice-error,.ant-alert-error';
           const visible = (element) => {
             const rect = element.getBoundingClientRect();
             const style = getComputedStyle(element);
             return rect.width > 0 && rect.height > 0 && style.display !== 'none'
               && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
           };
-          const selected = [...document.querySelectorAll(selector)].filter(visible)
+          const text = [...document.querySelectorAll(selector)].filter(visible)
             .map((element) => (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim())
-            .filter(Boolean);
-          const pattern = /couldn't complete your signup|try again after|unusually high signup traffic|too many|rate limit|error|failed|invalid/i;
-          const bodyMatches = selected.length ? [] : (document.body ? document.body.innerText : '').split(/\n+/)
-            .map((line) => line.replace(/\s+/g, ' ').trim())
-            .filter((line) => line && pattern.test(line));
-          const text = (selected.length ? selected : bodyMatches.slice(0, 3)).join(' ').slice(0, 500);
-          if (!text) return;
-          const now = Date.now();
-          if (text === lastText && now - lastAt < 1200) return;
+            .filter(Boolean).join(' ').slice(0, 500);
+          if (!text || text === lastText || /^loading(?:\.{3}|…)?$/i.test(text)
+            || /^verification passed\.?$/i.test(text)
+            || /^verification failed\. try again\.?$/i.test(text)) return;
           lastText = text;
-          lastAt = now;
           console.info(prefix + JSON.stringify({ text }));
         };
         let scanPending = false;
@@ -166,19 +153,12 @@ async function installDiagnosticMonitors(page, defaultPhase) {
       const body = sanitizeAuthDiagnosticBody(await response.text().catch(() => ''));
       console.log('[auth-response] phase=' + phase + ' status=' + status
         + ' retryAfter=' + retryAfter + ' body=' + JSON.stringify(body));
-      await sleep(300);
-      if (await captureVisibleError(phase)) return;
-      const deadline = Date.now() + 500;
-      while (Date.now() < deadline) {
-        await sleep(100);
-        if (await captureVisibleError(phase)) return;
-      }
-      await capture(phase, '');
+      await sleep(500);
+      await captureVisibleError(phase);
     } catch {}
   });
   return { captureVisibleError };
 }
-
 
 function bufHash(buf) {
   return crypto.createHash('sha1').update(buf).digest('hex');
@@ -1338,10 +1318,27 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
-    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if (/lemonsqueezy\.com\/affiliates|googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
+    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if ((!/^https?:\/\/app\.lemonsqueezy\.com\//i.test(u) && /lemonsqueezy\.com\/affiliates/i.test(u)) || /googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
     console.log('[1min] navStartUrl=' + SIGNUP_URL);
+    page.on('response', (response) => {
+      try {
+        const url = new URL(response.url());
+        if (url.hostname.toLowerCase() === 'app.lemonsqueezy.com' && url.pathname.startsWith('/affiliates/track')) {
+          console.log('[aff-track] status=' + response.status() + ' url=' + response.url());
+        }
+      } catch {}
+    });
+    page.on('requestfailed', (request) => {
+      try {
+        const url = new URL(request.url());
+        if (url.hostname.toLowerCase() === 'app.lemonsqueezy.com' && url.pathname.startsWith('/affiliates/track')) {
+          const failure = request.failure();
+          console.log('[aff-track] failed=' + ((failure && failure.errorText) || 'unknown') + ' url=' + request.url());
+        }
+      } catch {}
+    });
     await page.goto(SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     console.log('[1min] navLoadedUrl=' + page.url());
     await closeOnboardingBeforeSignup(page);
@@ -1394,6 +1391,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     }, { email, userName, teamName, ref: REFERRER_ID });
     console.log('[debug] filled:', JSON.stringify(filledInfo));
     if (DIAGNOSTIC_SCREENSHOTS) {
+      await sleep(400);
       const referrerInputInfo = await page.evaluate((expectedReferrer) => {
         const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
         const input = [...modal.querySelectorAll('input')].find((element) => {
@@ -1746,7 +1744,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     page = await browser.newPage();
     if (DIAGNOSTIC_SCREENSHOTS) await installDiagnosticMonitors(page, 'login');
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000});
+    console.log('[1min] navStartUrl=' + SIGNUP_URL); await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000}); console.log('[1min] navLoadedUrl=' + page.url());
     await closeTour();
     const loginReady = await page.waitForFunction(() => {
       const visible = (e) => { const r=e.getBoundingClientRect(); const st=getComputedStyle(e); return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden'; };
