@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 const SIGNUP_URL = (typeof process.env.SIGNUP_URL === 'string' && process.env.SIGNUP_URL.trim())
   ? process.env.SIGNUP_URL.trim()
-  : 'https://1min.ai?aff=K&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
+  : 'https://app.1min.ai/?aff=K&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
 const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
 
 function sleep(ms) {
@@ -1318,22 +1318,24 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
-    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if ((!/^https?:\/\/app\.lemonsqueezy\.com\//i.test(u) && /lemonsqueezy\.com\/affiliates/i.test(u)) || /googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
+    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if (/googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
     console.log('[1min] navStartUrl=' + SIGNUP_URL);
-    page.on('response', (response) => {
+    page.on('response', async (response) => {
       try {
         const url = new URL(response.url());
-        if (url.hostname.toLowerCase() === 'app.lemonsqueezy.com' && url.pathname.startsWith('/affiliates/track')) {
-          console.log('[aff-track] status=' + response.status() + ' url=' + response.url());
+        if (/(^|\.)lemonsqueezy\.com$/i.test(url.hostname) && url.pathname.startsWith('/affiliates/track')) {
+          const headers = await response.allHeaders().catch(() => ({}));
+          console.log('[aff-track] status=' + response.status()
+            + ' setCookiePresent=' + Boolean(headers['set-cookie']) + ' url=' + response.url());
         }
       } catch {}
     });
     page.on('requestfailed', (request) => {
       try {
         const url = new URL(request.url());
-        if (url.hostname.toLowerCase() === 'app.lemonsqueezy.com' && url.pathname.startsWith('/affiliates/track')) {
+        if (/(^|\.)lemonsqueezy\.com$/i.test(url.hostname) && url.pathname.startsWith('/affiliates/track')) {
           const failure = request.failure();
           console.log('[aff-track] failed=' + ((failure && failure.errorText) || 'unknown') + ' url=' + request.url());
         }
