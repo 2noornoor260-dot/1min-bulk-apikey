@@ -317,6 +317,107 @@ async function collectSlideDom(targetFrame, attempt) {
   return dom;
 }
 
+async function waitForSlidePuzzleReady(targetFrame, timeoutMs = 3000) {
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  let domPieceReady = false;
+  let stableSignature = '';
+  let stableSince = 0;
+  while (Date.now() < deadline) {
+    const state = await targetFrame.evaluate(() => {
+      const visible = (element) => {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none'
+          && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
+      };
+      const root = document.querySelector('.tencent-captcha-dy__slider-type-wrap,.tencent-captcha-dy__content') || document.body;
+      let piece = document.querySelector('.tencent-captcha-dy__fg-item');
+      if (!visible(piece)) {
+        piece = [...root.querySelectorAll('*')].find((element) => {
+          const rect = element.getBoundingClientRect();
+          const className = typeof element.className === 'string' ? element.className : '';
+          return visible(element) && /fg-item|piece|puzzle/i.test(className + ' ' + (element.id || ''))
+            && rect.width >= 10 && rect.height >= 10;
+        }) || null;
+      }
+      const pieceRect = piece ? piece.getBoundingClientRect() : null;
+      const domPieceReady = Boolean(visible(piece) && pieceRect && pieceRect.width >= 10 && pieceRect.height >= 10);
+      let background = document.querySelector('.tencent-captcha-dy__verify-bg-img');
+      if (!visible(background)) {
+        background = [...root.querySelectorAll('*')].filter((element) => {
+          if (!visible(element)) return false;
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return rect.width >= 150 && rect.height >= 80
+            && (element.tagName === 'IMG' || element.tagName === 'CANVAS'
+              || (style.backgroundImage && style.backgroundImage !== 'none'));
+        }).sort((a, b) => {
+          const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+          return rb.width * rb.height - ra.width * ra.height;
+        })[0] || null;
+      }
+      const backgroundRect = background ? background.getBoundingClientRect() : null;
+      let imageReady = false;
+      let imageStamp = '';
+      if (background && backgroundRect && backgroundRect.width > 0 && backgroundRect.height > 0) {
+        const style = getComputedStyle(background);
+        if (background.tagName === 'IMG') {
+          imageReady = Boolean(background.complete && background.naturalWidth > 0);
+          imageStamp = [background.currentSrc || background.src || '', background.naturalWidth, background.naturalHeight].join('|');
+        } else if (background.tagName === 'CANVAS') {
+          imageReady = background.width > 0 && background.height > 0;
+          let sample = '';
+          try {
+            const ctx = background.getContext('2d');
+            if (ctx) {
+              const points = [[0.2, 0.2], [0.5, 0.2], [0.8, 0.2], [0.2, 0.5], [0.5, 0.5], [0.8, 0.5], [0.2, 0.8], [0.5, 0.8], [0.8, 0.8]];
+              sample = points.map(([xRatio, yRatio]) => {
+                const x = Math.min(background.width - 1, Math.max(0, Math.floor(background.width * xRatio)));
+                const y = Math.min(background.height - 1, Math.max(0, Math.floor(background.height * yRatio)));
+                return Array.from(ctx.getImageData(x, y, 1, 1).data).join(',');
+              }).join(';');
+            }
+          } catch {}
+          imageStamp = [background.width, background.height, sample].join('|');
+        } else {
+          imageReady = Boolean(style.backgroundImage && style.backgroundImage !== 'none');
+          imageStamp = style.backgroundImage || '';
+        }
+      }
+      const loading = [...root.querySelectorAll(
+        '.ant-spin,.tencent-captcha-dy__loading,.tencent-captcha-dy__loader,.tencent-captcha-dy__spinner,[class*="captcha-spinner" i],[aria-busy="true"]'
+      )].some(visible);
+      const box = (rect) => rect && [rect.x, rect.y, rect.width, rect.height].map((value) => Math.round(value * 10) / 10).join(',');
+      return {
+        domPieceReady,
+        imageReady,
+        loading,
+        signature: [imageStamp, box(backgroundRect), box(pieceRect)].join('|'),
+      };
+    }).catch(() => ({ domPieceReady: false, imageReady: false, loading: true, signature: '' }));
+    domPieceReady = state.domPieceReady;
+    if (state.domPieceReady && state.imageReady && !state.loading) {
+      if (state.signature === stableSignature) {
+        if (!stableSince) stableSince = Date.now();
+        if (Date.now() - stableSince >= 250) {
+          return { waitedMs: Date.now() - startedAt, domPieceReady: true };
+        }
+      } else {
+        stableSignature = state.signature;
+        stableSince = Date.now();
+      }
+    } else {
+      stableSignature = '';
+      stableSince = 0;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await sleep(Math.min(100, remaining));
+  }
+  return { waitedMs: Date.now() - startedAt, domPieceReady };
+}
+
 async function analyseSlidePixels(page, targetFrame, puzzleBox) {
   const clip = {
     x: Math.max(0, Math.floor(puzzleBox.x)),
@@ -503,6 +604,8 @@ async function solveSlide(page, targetFrame = page) {
   const MAX_ATTEMPTS = 5;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
+      const ready = await waitForSlidePuzzleReady(targetFrame, 3000);
+      console.log(`[slide] attempt=${attempt} readyWaitMs=${ready.waitedMs} domPieceReady=${ready.domPieceReady}`);
       const dom = await collectSlideDom(targetFrame, attempt);
       const key = dom.key || {};
       const puzzleBox = key.imageArea && key.imageArea.box && key.imageArea.box.width >= 100 && key.imageArea.box.height >= 60
