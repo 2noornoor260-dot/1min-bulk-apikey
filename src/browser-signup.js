@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 const SIGNUP_URL = (typeof process.env.SIGNUP_URL === 'string' && process.env.SIGNUP_URL.trim())
   ? process.env.SIGNUP_URL.trim()
-  : 'https://app.1min.ai/?aff=K&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
+  : 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
 const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
 
 function sleep(ms) {
@@ -1326,9 +1326,28 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       try {
         const url = new URL(response.url());
         if (/(^|\.)lemonsqueezy\.com$/i.test(url.hostname) && url.pathname.startsWith('/affiliates/track')) {
+          const status = response.status();
           const headers = await response.allHeaders().catch(() => ({}));
-          console.log('[aff-track] status=' + response.status()
-            + ' setCookiePresent=' + Boolean(headers['set-cookie']) + ' url=' + response.url());
+          let errorText = '';
+          if (status >= 400) {
+            const rawBody = await response.text().catch(() => '');
+            let parsedBody = null;
+            try { parsedBody = JSON.parse(rawBody); } catch {}
+            let candidate = parsedBody && typeof parsedBody === 'object'
+              ? (typeof parsedBody.error === 'string' ? parsedBody.error
+                : (parsedBody.error && typeof parsedBody.error.message === 'string' ? parsedBody.error.message
+                  : (typeof parsedBody.message === 'string' ? parsedBody.message : '')))
+              : '';
+            if (!candidate && rawBody) {
+              const match = rawBody.match(/\berror\b\s*[:=]\s*["']?([^"'},\r\n]+)/i);
+              candidate = match ? match[1] : rawBody;
+            }
+            errorText = sanitizeDiagnosticText(candidate).slice(0, 200);
+          }
+          console.log('[aff-track] status=' + status
+            + ' setCookiePresent=' + Boolean(headers['set-cookie'])
+            + (status >= 400 ? ' error=' + JSON.stringify(errorText) : '')
+            + ' url=' + response.url());
         }
       } catch {}
     });
