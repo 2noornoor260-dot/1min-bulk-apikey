@@ -128,9 +128,12 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
   const email = ddg.email;
   const userName = randName();
   const teamName = randName();
-  const { browserSignup, browserLoginAndMint } = require('./browser-signup');
+  const { browserSignup, browserLoginAndMint, createCroxySession, closeCroxySession } = require('./browser-signup');
+  const croxySession = process.env.USE_CROXYPROXY === '1'
+    ? await createCroxySession(index + 1, COUNT) : null;
+  try {
 
-  const signup = await browserSignup({ email, userName, teamName });
+  const signup = await browserSignup({ email, userName, teamName, croxySession });
   const signupMs = Date.now() - totalStart - ddgMs;
   if (signup.status === 409 && /ACCOUNT_ALREADY_EXISTS|EMAIL_ALREADY_EXISTS/i.test(signup.text || '')) {
     throw new Error('1min.ai signup returned an existing-account response');
@@ -148,7 +151,7 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
   const passwordStart = Date.now();
   const password = await poll1minPassword(mailClient, session, [email], signupStartedAt);
   const dropmailMs = Date.now() - passwordStart;
-  const loginResult = await browserLoginAndMint({ email, password });
+  const loginResult = await browserLoginAndMint({ email, password, croxySession });
   const loginMs = Date.now() - totalStart - ddgMs - signupMs;
   console.log('[login] browserLoginStatus=' + loginResult.loginStatus + ' keyHttpStatus=' + loginResult.keyStatus + ' keyCreated=' + Boolean(loginResult.key));
   if (!loginResult.key) throw new Error('1min.ai key creation returned no key');
@@ -167,6 +170,9 @@ async function create1minAccount({ mailClient, session, usedPrivateAddresses, in
   const keyMs = loginResult.keyMs || 0;
   console.log('[profile] ddgMs=' + ddgMs + ' clipMs=' + clipMs + ' dropmailMs=' + dropmailMs + ' signupWaitEmailMs=' + dropmailMs + ' signupMs=' + signupMs + ' loginCaptchaMs=' + loginMs + ' loginMs=' + loginMs + ' keyMs=' + keyMs + ' totalMs=' + totalMs);
   return { email, key: loginResult.key, teamId: loginResult.teamId, box: session.id, index };
+  } finally {
+    await closeCroxySession(croxySession);
+  }
 }
 
 function appendKey(key) {
@@ -192,6 +198,7 @@ async function main() {
   try {
     session = await mailClient.introduceSession();
   } catch (error) {
+    if (process.env.USE_CROXYPROXY === '1') throw error;
     if (!DDG_TOKEN) throw error;
     allowLegacyFallback = true;
     console.error('[dropmail] introduceSession failed; DDG_TOKEN fallback allowed for this run only');
@@ -204,11 +211,14 @@ async function main() {
   const usedPrivateAddresses = new Set();
   let made = 0;
   for (let i = 0; i < COUNT; i++) {
+    const accountStartedAt = Date.now();
+    let accountStatus = 'failed';
     try {
       const account = await create1minAccount({ mailClient, session, usedPrivateAddresses, index: i, allowLegacyFallback });
       appendKey(account.key);
       accounts.push({ email: account.email, teamId: account.teamId, box: account.box, status: 'ok', at: new Date().toISOString() });
       made++;
+      accountStatus = 'ok';
       console.log('[' + (i + 1) + '/' + COUNT + '] ok — email=' + account.email + ' keySaved=true');
     } catch (error) {
       console.error('[' + (i + 1) + '/' + COUNT + '] fail — ' + String(error.message || error).slice(0, 300));
@@ -217,6 +227,11 @@ async function main() {
         console.error('[ddg] ddgIpRateLimited=true; ending this session for IP rotation');
         saveAccounts(accounts);
         process.exit(1);
+      }
+    } finally {
+      if (process.env.USE_CROXYPROXY === '1') {
+        console.log('[croxy-result] account=' + (i + 1) + '/' + COUNT
+          + ' status=' + accountStatus + ' durationMs=' + (Date.now() - accountStartedAt));
       }
     }
     saveAccounts(accounts);
@@ -230,3 +245,4 @@ main().catch((error) => {
   console.error('[fatal] ' + String(error.message || error).slice(0, 300));
   process.exit(1);
 });
+
