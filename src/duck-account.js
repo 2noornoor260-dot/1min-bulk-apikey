@@ -952,14 +952,51 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     return { ready, waitedMs: Date.now() - waitStartedAt, reason: ready ? 'generator-ready' : 'timeout' };
   };
   if (activationReason === 'welcome-next-visible' && activationState.page) {
-    const clickStartedAt = Date.now();
-    const nextClicked = await clickText(activationState.page, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
-    const clickElapsedMs = Date.now() - clickStartedAt;
-    console.log('[ddg-mail] welcome-next-click method=clickText-fallback ok=' + nextClicked
-      + ' urlAfter=' + activationState.page.url() + ' elapsedMs=' + clickElapsedMs);
-    if (nextClicked) {
-      afterActivationNextClicked = true;
-      const afterNext = await waitForGeneratorReady(3000);
+    const welcomePage = activationState.page;
+    const playwrightClickStartedAt = Date.now();
+    let nextClicked = false;
+    try {
+      await welcomePage.getByRole('button', { name: /^next$/i }).first().click({ timeout: 2000 });
+      nextClicked = true;
+    } catch {}
+    console.log('[ddg-mail] welcome-next-click method=playwright-button ok=' + nextClicked
+      + ' urlAfter=' + welcomePage.url() + ' elapsedMs=' + (Date.now() - playwrightClickStartedAt));
+    if (nextClicked) afterActivationNextClicked = true;
+
+    const firstWaitStartedAt = Date.now();
+    const firstWaitDeadline = firstWaitStartedAt + 600;
+    let afterNext = { ready: false, waitedMs: 0, reason: 'timeout' };
+    while (Date.now() < firstWaitDeadline) {
+      const remainingMs = firstWaitDeadline - Date.now();
+      const poll = await waitForGeneratorReady(Math.min(150, remainingMs));
+      if (poll.ready) {
+        afterNext = { ready: true, waitedMs: Date.now() - firstWaitStartedAt, reason: 'generator-ready' };
+        break;
+      }
+      if (!welcomePage.url().includes('/email/welcome')) {
+        afterNext = { ready: false, waitedMs: Date.now() - firstWaitStartedAt, reason: 'url-changed' };
+        break;
+      }
+    }
+    if (!afterNext.waitedMs) afterNext.waitedMs = Date.now() - firstWaitStartedAt;
+    console.log('[ddg-mail] afterNextWait waitedMs=' + afterNext.waitedMs + ' reason=' + afterNext.reason);
+    generatorReady = afterNext.ready;
+    if (!generatorReady && welcomePage.url().includes('/email/welcome')) {
+      const fallbackStartedAt = Date.now();
+      nextClicked = false;
+      try {
+        nextClicked = await clickText(welcomePage, /next|let'?s get started|got it|done/i, { timeoutMs: 1500, required: false });
+      } catch {}
+      console.log('[ddg-mail] welcome-next-click method=clickText-fallback ok=' + nextClicked
+        + ' urlAfter=' + welcomePage.url() + ' elapsedMs=' + (Date.now() - fallbackStartedAt));
+      if (nextClicked) afterActivationNextClicked = true;
+      if (nextClicked || !welcomePage.url().includes('/email/welcome')) {
+        afterNext = await waitForGeneratorReady(2500);
+        console.log('[ddg-mail] afterNextWait waitedMs=' + afterNext.waitedMs + ' reason=' + afterNext.reason);
+        generatorReady = afterNext.ready;
+      }
+    } else if (!generatorReady) {
+      afterNext = await waitForGeneratorReady(2500);
       console.log('[ddg-mail] afterNextWait waitedMs=' + afterNext.waitedMs + ' reason=' + afterNext.reason);
       generatorReady = afterNext.ready;
     }
