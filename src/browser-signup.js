@@ -317,7 +317,7 @@ async function collectSlideDom(targetFrame, attempt) {
   return dom;
 }
 
-async function waitForSlidePuzzleReady(targetFrame, timeoutMs = 3000) {
+async function waitForSlideAssetReady(targetFrame, timeoutMs = 3000) {
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   let domPieceReady = false;
@@ -604,7 +604,7 @@ async function solveSlide(page, targetFrame = page) {
   const MAX_ATTEMPTS = 5;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const ready = await waitForSlidePuzzleReady(targetFrame, 3000);
+      const ready = await waitForSlideAssetReady(targetFrame, 3000);
       console.log(`[slide] attempt=${attempt} readyWaitMs=${ready.waitedMs} domPieceReady=${ready.domPieceReady}`);
       const dom = await collectSlideDom(targetFrame, attempt);
       const key = dom.key || {};
