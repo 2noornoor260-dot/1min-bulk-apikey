@@ -48,6 +48,16 @@ jobs:
             echo 'HF_HUB_OFFLINE=1'
           } >> "$GITHUB_ENV"
 
+      - name: Log diagnostic environment
+        shell: bash
+        run: |
+          echo "runner_ip=$(curl -s --max-time 5 https://api.ipify.org || echo unknown)"
+          echo "node=$(node -v)"
+          echo "pw=$(node -p "require('playwright/package.json').version" 2>/dev/null || echo unknown)"
+          echo "os=$(grep PRETTY_NAME /etc/os-release | cut -d= -f2)"
+          echo "lang=${LANG:-unset} tz=$(date +%Z)"
+          echo "fonts=$(fc-list 2>/dev/null | wc -l || echo 0)"
+
       - name: Mint one diagnostic account
         env:
           DEBUG_DIAGNOSTICS: '0'
