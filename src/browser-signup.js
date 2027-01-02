@@ -13,6 +13,173 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+const DIAGNOSTIC_SCREENSHOTS = process.env.DIAGNOSTIC_SCREENSHOTS === '1';
+const DIAGNOSTIC_UI_ERROR_PREFIX = '__1MIN_UI_ERROR__:';
+
+function sanitizeDiagnosticText(value) {
+  return String(value || '')
+    .replace(/((?:password|token|cookie|secret|authorization|api[\s_-]?key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1[REDACTED]')
+    .replace(/\bBearer\s+[^\s"'<>]+/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:password|token|cookie|secret|api[_-]?key)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .slice(0, 500);
+}
+
+function redactAuthDiagnosticValue(value) {
+  if (Array.isArray(value)) return value.map(redactAuthDiagnosticValue);
+  if (value && typeof value === 'object') {
+    const result = {};
+    for (const [key, item] of Object.entries(value)) {
+      result[key] = /password|token|cookie|secret|authorization|api[\s_-]?key/i.test(key)
+        ? '[REDACTED]'
+        : redactAuthDiagnosticValue(item);
+    }
+    return result;
+  }
+  return typeof value === 'string' ? sanitizeDiagnosticText(value) : value;
+}
+
+function sanitizeAuthDiagnosticBody(rawBody) {
+  try {
+    return sanitizeDiagnosticText(JSON.stringify(redactAuthDiagnosticValue(JSON.parse(String(rawBody || '')))));
+  } catch {
+    return sanitizeDiagnosticText(rawBody);
+  }
+}
+
+async function captureDiagnosticScreenshot(page, filePath) {
+  if (!DIAGNOSTIC_SCREENSHOTS || !page) return;
+  try {
+    if (!page.isClosed()) await page.screenshot({ path: filePath, fullPage: false });
+  } catch {}
+}
+
+async function installDiagnosticMonitors(page, defaultPhase) {
+  if (!DIAGNOSTIC_SCREENSHOTS) return { captureVisibleError: async () => false };
+  const counts = new Map();
+  const recent = new Map();
+  const capture = async (phase, rawText) => {
+    const text = sanitizeDiagnosticText(rawText);
+    const now = Date.now();
+    if (text) {
+      const previous = recent.get(phase);
+      if (previous && previous.text === text && now - previous.at < 1200) return true;
+      recent.set(phase, { text, at: now });
+      console.log('[ui-error] phase=' + phase + ' text=' + JSON.stringify(text));
+    }
+    const next = (counts.get(phase) || 0) + 1;
+    counts.set(phase, next);
+    await captureDiagnosticScreenshot(page, 'err-' + phase + '-toast-' + String(next).padStart(2, '0') + '.png');
+    return Boolean(text);
+  };
+  const captureVisibleError = async (phase) => {
+    const text = await page.evaluate(() => {
+      const selector = '.ant-message-error,.ant-message-notice,.ant-notification-notice-error,.ant-alert-error,[role="alert"]';
+      const visible = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none'
+          && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
+      };
+      const selected = [...document.querySelectorAll(selector)].filter(visible)
+        .map((element) => (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (selected.length) return selected.join(' ').slice(0, 500);
+      const pattern = /couldn't complete your signup|try again after|unusually high signup traffic|too many|rate limit|error|failed|invalid/i;
+      return (document.body ? document.body.innerText : '').split(/\n+/)
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter((line) => line && pattern.test(line))
+        .slice(0, 3).join(' ').slice(0, 500);
+    }).catch(() => '');
+    if (!text) return false;
+    return capture(phase, text);
+  };
+  const consoleListener = (message) => {
+    const text = message.text();
+    if (!text.startsWith(DIAGNOSTIC_UI_ERROR_PREFIX)) return;
+    try {
+      const entry = JSON.parse(text.slice(DIAGNOSTIC_UI_ERROR_PREFIX.length));
+      void capture(defaultPhase, entry.text || '').catch(() => {});
+    } catch {}
+  };
+  page.on('console', consoleListener);
+  try {
+    await page.addInitScript(() => {
+      const prefix = '__1MIN_UI_ERROR__:';
+      const install = () => {
+        if (!document.documentElement || window.__oneMinDiagnosticObserver) return;
+        let lastText = '';
+        let lastAt = 0;
+        const scan = () => {
+          const selector = '.ant-message-error,.ant-message-notice,.ant-notification-notice-error,.ant-alert-error,[role="alert"]';
+          const visible = (element) => {
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return rect.width > 0 && rect.height > 0 && style.display !== 'none'
+              && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0;
+          };
+          const selected = [...document.querySelectorAll(selector)].filter(visible)
+            .map((element) => (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          const pattern = /couldn't complete your signup|try again after|unusually high signup traffic|too many|rate limit|error|failed|invalid/i;
+          const bodyMatches = selected.length ? [] : (document.body ? document.body.innerText : '').split(/\n+/)
+            .map((line) => line.replace(/\s+/g, ' ').trim())
+            .filter((line) => line && pattern.test(line));
+          const text = (selected.length ? selected : bodyMatches.slice(0, 3)).join(' ').slice(0, 500);
+          if (!text) return;
+          const now = Date.now();
+          if (text === lastText && now - lastAt < 1200) return;
+          lastText = text;
+          lastAt = now;
+          console.info(prefix + JSON.stringify({ text }));
+        };
+        let scanPending = false;
+        const observer = new MutationObserver(() => {
+          if (scanPending) return;
+          scanPending = true;
+          requestAnimationFrame(() => {
+            scanPending = false;
+            scan();
+          });
+        });
+        observer.observe(document.documentElement, {
+          subtree: true, childList: true, characterData: true, attributes: true,
+          attributeFilter: ['class', 'style', 'aria-hidden'],
+        });
+        window.__oneMinDiagnosticObserver = observer;
+        scan();
+      };
+      if (document.documentElement) install();
+      else document.addEventListener('DOMContentLoaded', install, { once: true });
+    });
+  } catch {}
+  page.on('response', async (response) => {
+    try {
+      const status = response.status();
+      if (status < 400) return;
+      const pathname = new URL(response.url()).pathname;
+      const authMatch = pathname.match(/\/(?:_api\/)?auth\/(signup|login)(?:\/|$)/i);
+      if (!authMatch) return;
+      const phase = authMatch[1].toLowerCase();
+      const headers = await response.allHeaders().catch(() => ({}));
+      const retryAfter = sanitizeDiagnosticText(headers['retry-after'] || 'none');
+      const body = sanitizeAuthDiagnosticBody(await response.text().catch(() => ''));
+      console.log('[auth-response] phase=' + phase + ' status=' + status
+        + ' retryAfter=' + retryAfter + ' body=' + JSON.stringify(body));
+      await sleep(300);
+      if (await captureVisibleError(phase)) return;
+      const deadline = Date.now() + 500;
+      while (Date.now() < deadline) {
+        await sleep(100);
+        if (await captureVisibleError(phase)) return;
+      }
+      await capture(phase, '');
+    } catch {}
+  });
+  return { captureVisibleError };
+}
+
+
 function bufHash(buf) {
   return crypto.createHash('sha1').update(buf).digest('hex');
 }
@@ -1165,6 +1332,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
   browser.on('page', async (p) => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) await p.close().catch(() => {}); else p.once('framenavigated', () => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) p.close().catch(() => {}); }); });
   try {
     page = await browser.newPage();
+    if (DIAGNOSTIC_SCREENSHOTS) await installDiagnosticMonitors(page, 'signup');
     console.log('[config] mail=DropMail');
     page.on('console', (msg) => { if (msg.type() === 'error') console.log('[duck] console.error=' + msg.text()); });
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
@@ -1225,6 +1393,21 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       };
     }, { email, userName, teamName, ref: REFERRER_ID });
     console.log('[debug] filled:', JSON.stringify(filledInfo));
+    if (DIAGNOSTIC_SCREENSHOTS) {
+      const referrerInputInfo = await page.evaluate((expectedReferrer) => {
+        const modal = document.querySelector('[role="dialog"], .ant-modal, .modal') || document.body;
+        const input = [...modal.querySelectorAll('input')].find((element) => {
+          const label = [element.placeholder, element.name, element.getAttribute('aria-label')].filter(Boolean).join(' ');
+          return (element.value || '').includes(expectedReferrer) || /referr?er/i.test(label);
+        });
+        if (!input) return { value: '', placeholder: '', text: 'not found' };
+        const text = input.labels ? [...input.labels].map((label) => label.innerText || label.textContent || '').join(' ').trim()
+          : (input.getAttribute('aria-label') || input.name || '');
+        return { value: input.value || '', placeholder: input.placeholder || '', text };
+      }, REFERRER_ID).catch(() => ({ value: '', placeholder: '', text: 'unavailable' }));
+      console.log('[1min] referrerInput=' + JSON.stringify(referrerInputInfo));
+      await captureDiagnosticScreenshot(page, '01-signup-after-fill.png');
+    }
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
 
     await new Promise((r) => setTimeout(r, 2000));
@@ -1443,6 +1626,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     if (signupSubmitInFlight) throw new Error('Sign Up submit already in flight; duplicate click blocked');
     signupSubmitInFlight = true;
     console.log('[1min] signupPageUrl=' + page.url());
+    await captureDiagnosticScreenshot(page, '02-signup-before-submit.png');
     if (!submitInfo.disabled && submitInfo.box && submitInfo.box.width > 0 && submitInfo.box.height > 0) {
       const sx = submitInfo.box.x + submitInfo.box.width / 2;
       const sy = submitInfo.box.y + submitInfo.box.height / 2;
@@ -1469,10 +1653,18 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     const text = await resp.text();
     let json = null;
     try { json = JSON.parse(text); } catch {}
+    const signupHasTeam = Boolean(json && (
+      (json.teams && json.teams[0] && json.teams[0].team && json.teams[0].team.uuid)
+      || (json.user && json.user.teams && json.user.teams[0] && json.user.teams[0].team && json.user.teams[0].team.uuid)
+    ));
+    if (DIAGNOSTIC_SCREENSHOTS && (status !== 200 || !signupHasTeam)) {
+      await captureDiagnosticScreenshot(page, 'err-run-failure.png');
+    }
     return { status, json, text: text.slice(0, 300), email: filledInfo.email };
   } catch (err) {
     if (page) {
       try {
+        await captureDiagnosticScreenshot(page, 'err-run-failure.png');
         if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-fail.png', fullPage: true });
         console.log('[debug] url:', redactDuckUrl(page.url()));
         const bodyText = await page.evaluate(() => (document.body ? document.body.innerText : ''));
@@ -1552,6 +1744,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
 
   try {
     page = await browser.newPage();
+    if (DIAGNOSTIC_SCREENSHOTS) await installDiagnosticMonitors(page, 'login');
     await page.setViewportSize({width:1280,height:900});
     await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000});
     await closeTour();
@@ -1741,7 +1934,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     }finally{page.off('response',onResponse);}
   }catch(err){
     console.log('[login] tourDismissed='+tourDismissed+' captchaAppeared='+captchaAppeared+' captchaSolved='+captchaSolved+' modalSubmitEnabledAfterCaptcha='+modalSubmitEnabledAfterCaptcha);
-    try{await shot('01-login-filled.png');await shot('02-login-after-captcha.png');await shot('03-after-login.png',true);}catch{}
+    try{await captureDiagnosticScreenshot(page,'err-run-failure.png');await shot('01-login-filled.png');await shot('02-login-after-captcha.png');await shot('03-after-login.png',true);}catch{}
     throw err;
   }finally{await browser.close();}
 }
