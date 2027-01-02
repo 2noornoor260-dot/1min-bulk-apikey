@@ -8,12 +8,75 @@ const SIGNUP_URL = (typeof process.env.SIGNUP_URL === 'string' && process.env.SI
   ? process.env.SIGNUP_URL.trim()
   : 'https://app.1min.ai/?aff=Kero&source=copy&referrer_id=01db5564-cf50-4ead-aeb2-fa324d68b63e';
 const REFERRER_ID = '01db5564-cf50-4ead-aeb2-fa324d68b63e';
+const USE_CROXYPROXY = process.env.USE_CROXYPROXY === '1';
+
+function proxiedApiUrl(url) {
+  try { return decodeURIComponent(url); } catch { return url; }
+}
+
+function isAuthResponse(response, phase) {
+  return new RegExp('/auth/' + phase + '(?:[?/#]|$)', 'i').test(proxiedApiUrl(response.url()))
+    && response.request().method() === 'POST';
+}
+
+async function openCroxy(page, account, count) {
+  await page.goto('https://www.croxyproxy.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const input = page.locator('input[type="url"], input[name="url"], input[placeholder*="URL" i], input[placeholder*="address" i]').first();
+  await input.waitFor({ state: 'visible', timeout: 15000 });
+  await input.fill(SIGNUP_URL);
+  await page.getByRole('button', { name: /Go!/i }).first().click();
+  const ready = await page.waitForFunction(() => {
+    const body = document.body?.innerText || '';
+    return /Sign Up/i.test(body) && /Log In/i.test(body) && !/Launching proxy/i.test(body);
+  }, null, { timeout: 45000 }).then(() => true).catch(() => false);
+  if (!ready) {
+    await captureDiagnosticScreenshot(page, 'err-croxy-launch.png');
+    throw new Error('CroxyProxy did not show the 1min.ai Sign Up / Log In interface');
+  }
+  const proxyOrigin = new URL(page.url()).origin;
+  const exitIp = 'unknown';
+  console.log('[croxy] account=' + account + '/' + count + ' proxyOrigin=' + proxyOrigin
+    + ' exitIp=' + exitIp + ' referrerInput=pending');
+  return proxyOrigin;
+}
+
+async function createCroxySession(account, count) {
+  diagnosticAccount = account;
+  const { chromium } = loadPlaywright();
+  const browser = await chromium.launch({
+    headless: false,
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+      '--disable-blink-features=AutomationControlled', '--window-size=1280,900'],
+  });
+  let context;
+  let page;
+  try {
+    context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    page = await context.newPage();
+    const proxyOrigin = await openCroxy(page, account, count);
+    return { browser, context, page, proxyOrigin, account, count };
+  } catch (error) {
+    if (page) await page.close().catch(() => {});
+    if (context) await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+    throw error;
+  }
+}
+
+async function closeCroxySession(session) {
+  if (!session) return;
+  await session.page.close().catch(() => {});
+  await session.context.close().catch(() => {});
+  await session.browser.close().catch(() => {});
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
 const DIAGNOSTIC_SCREENSHOTS = process.env.DIAGNOSTIC_SCREENSHOTS === '1';
+let diagnosticAccount = 0;
 const DIAGNOSTIC_UI_ERROR_PREFIX = '__1MIN_UI_ERROR__:';
 const DIAGNOSTIC_UI_ERROR_TEXTS = new Set();
 let DIAGNOSTIC_UI_ERROR_SCREENSHOTS = 0;
@@ -51,6 +114,10 @@ function sanitizeAuthDiagnosticBody(rawBody) {
 
 async function captureDiagnosticScreenshot(page, filePath) {
   if (!DIAGNOSTIC_SCREENSHOTS || !page) return;
+  if (diagnosticAccount > 1 && /^(?:01|02)-/.test(filePath)) return;
+  if (diagnosticAccount && filePath.startsWith('err-')) {
+    filePath = filePath.replace(/^err-/, 'err-' + diagnosticAccount + '-');
+  }
   try {
     if (!page.isClosed()) await page.screenshot({ path: filePath, fullPage: false });
   } catch {}
@@ -1410,9 +1477,9 @@ function loadDuckExtension(extPath) {
   return manifest;
 }
 
-async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
+async function browserSignup({ email, userName, teamName, timeoutMs = 90000, croxySession = null }) {
   const { chromium } = loadPlaywright();
-  const browser = await chromium.launch({
+  const browser = croxySession ? croxySession.browser : await chromium.launch({
     headless: false,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
@@ -1426,17 +1493,17 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       '--no-first-run','--disable-background-networking','--disable-extensions-http-throttling','--disable-gpu-sandbox',
     ],
   });
-  let page;
+   let page = croxySession && croxySession.page;
   browser.on('page', async (p) => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) await p.close().catch(() => {}); else p.once('framenavigated', () => { if (/duckduckgo\.com\/extension-success/i.test(p.url())) p.close().catch(() => {}); }); });
   try {
-    page = await browser.newPage();
+    if (!croxySession) page = await browser.newPage();
     if (DIAGNOSTIC_SCREENSHOTS) await installDiagnosticMonitors(page, 'signup');
     console.log('[config] mail=DropMail');
     page.on('console', (msg) => { if (msg.type() === 'error') console.log('[duck] console.error=' + msg.text()); });
     page.on('pageerror', (err) => console.log('[duck] pageerror=' + err.message));
     page.on('requestfailed', (req) => console.log('[duck] requestfailed=' + req.url() + ' ' + JSON.stringify(req.failure())));
     page.on('response', (resp) => { if (resp.status() >= 400) console.log('[duck] network status=' + resp.status() + ' url=' + resp.url()); });
-    await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if (/googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
+    if (!croxySession) await page.route('**/*', (route) => { const u=route.request().url(); const type=route.request().resourceType(); const firstParty = /^(https?:\/\/)?(app|api)\.1min\.ai\//i.test(u) || /ca\.turing\.captcha\.qcloud\.com|captcha/i.test(u); if (['media','font'].includes(type)) return route.abort(); if (/googletagmanager\.com|google-analytics\.com/i.test(u)) return route.abort(); if (type === 'image' && !firstParty && /asset\.1min\.ai\/newsletter-uploads\/|images\/profess?ion\/|images\/feature\/|images\/tutorials\//i.test(u)) return route.abort(); return route.continue(); });
     await page.setViewportSize({ width: 1280, height: 900 });
     console.log('[step] navigating');
     console.log('[1min] navStartUrl=' + SIGNUP_URL);
@@ -1478,7 +1545,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
         }
       } catch {}
     });
-    await page.goto(SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    if (!croxySession) await page.goto(SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
     console.log('[1min] navLoadedUrl=' + page.url());
     await closeOnboardingBeforeSignup(page);
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-1min-before-signup.png', fullPage: false }).catch(() => {});
@@ -1513,7 +1580,8 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       const inputs = [...modal.querySelectorAll('input')].filter((i) => i.type !== 'hidden' && i.offsetParent);
       const labelOf = (i) => ((i.placeholder || '') + ' ' + (i.name || '') + ' ' + (i.getAttribute('aria-label') || '')).toLowerCase();
       const refInput = inputs.find((i) => (i.value || '').includes(ref) || /refer/i.test(labelOf(i)));
-      if (refInput && !refInput.value) set(refInput, ref);
+       const originalReferrer = refInput ? refInput.value : '';
+       if (refInput && !refInput.value) set(refInput, ref);
       const teamInput = inputs.find((i) => /team/i.test(labelOf(i)));
       const nameInput = inputs.find((i) => /\bname\b/i.test(labelOf(i)) && i !== teamInput);
       const emailInput = inputs.find((i) => i.type === 'email' || /email/i.test(labelOf(i)));
@@ -1526,9 +1594,18 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
         team: teamInput ? teamInput.value : null,
         name: nameInput ? nameInput.value : null,
         email: emailInput ? emailInput.value : null,
+         referrerInput: refInput ? refInput.value : '',
+         referrerWasEmpty: !originalReferrer,
       };
     }, { email, userName, teamName, ref: REFERRER_ID });
     console.log('[debug] filled:', JSON.stringify(filledInfo));
+    if (croxySession) {
+      console.log('[croxy] account=' + croxySession.account + '/' + croxySession.count
+        + ' proxyOrigin=' + croxySession.proxyOrigin + ' exitIp=unknown'
+        + ' referrerInput=' + filledInfo.referrerInput
+        + ' referrerFallback=' + Boolean(filledInfo.referrerWasEmpty));
+      if (filledInfo.referrerInput !== REFERRER_ID) throw new Error('CroxyProxy signup Referrer ID missing');
+    }
     if (DIAGNOSTIC_SCREENSHOTS) {
       await sleep(400);
       const referrerInputInfo = await page.evaluate((expectedReferrer) => {
@@ -1716,7 +1793,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     const signupRequests = [];
     let signupSubmitInFlight = false;
     const onRequest = (req) => {
-      if (req.method() === 'POST' && /\/auth\/signup(?:\?|$)/i.test(req.url())) {
+      if (isAuthResponse({ url: () => req.url(), request: () => req }, 'signup')) {
         const item = { number: signupRequests.length + 1, at: new Date().toISOString(), method: req.method(), url: req.url() };
         signupRequests.push(item);
         const meta = {};
@@ -1747,6 +1824,10 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
           }
         } catch {}
         console.log('[1min] signupRequestMeta=' + JSON.stringify(meta));
+        if (croxySession) {
+          croxySession.referrerSent = Object.values(meta).some((value) => String(value).includes(REFERRER_ID));
+          console.log('[croxy] signupReferrerSent=' + croxySession.referrerSent);
+        }
         console.log('[debug] signup request:', JSON.stringify({ number: item.number, at: item.at, method: item.method, url: item.url }));
       }
     };
@@ -1768,7 +1849,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     page.on('request', onRequest);
     page.on('response', onResponse);
     page.on('requestfailed', onRequestFailed);
-    const respPromise = page.waitForResponse((r) => /\/auth\/signup(\?|$)/.test(r.url()), { timeout: 30000 });
+    const respPromise = page.waitForResponse((r) => isAuthResponse(r, 'signup'), { timeout: 30000 });
     if (signupSubmitInFlight) throw new Error('Sign Up submit already in flight; duplicate click blocked');
     signupSubmitInFlight = true;
     console.log('[1min] signupPageUrl=' + page.url());
@@ -1797,6 +1878,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     console.log('[debug] signup response captured:', JSON.stringify({ status: resp.status(), url: resp.url(), count: signupResponses.length }));
     const status = resp.status();
     const text = await resp.text();
+    if (croxySession && !croxySession.referrerSent) console.log('[croxy] referrer_id missing from signup request');
     let json = null;
     try { json = JSON.parse(text); } catch {}
     const signupHasTeam = Boolean(json && (
@@ -1821,19 +1903,19 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     }
     throw err;
   } finally {
-    await browser.close();
+    if (!croxySession) await browser.close();
   }
 }
 
 
-async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
+async function browserLoginAndMint({ email, password, timeoutMs = 90000, croxySession = null }) {
   const { chromium } = loadPlaywright();
-  const browser = await chromium.launch({
+  const browser = croxySession ? croxySession.browser : await chromium.launch({
     headless: false,
     ignoreDefaultArgs: ['--enable-automation'],
     args: ['--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-blink-features=AutomationControlled','--window-size=1280,900','--hide-scrollbars','--mute-audio','--no-first-run'],
   });
-  let page;
+  let page = croxySession && croxySession.page;
   let tourDismissed = false;
   let captchaAppeared = false;
   let captchaSolved = false;
@@ -1889,10 +1971,13 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
   }, { mail: email, pw: password });
 
   try {
-    page = await browser.newPage();
+    if (!croxySession) page = await browser.newPage();
     if (DIAGNOSTIC_SCREENSHOTS) await installDiagnosticMonitors(page, 'login');
     await page.setViewportSize({width:1280,height:900});
-    console.log('[1min] navStartUrl=' + SIGNUP_URL); await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000}); console.log('[1min] navLoadedUrl=' + page.url());
+    console.log('[1min] navStartUrl=' + (croxySession ? page.url() : SIGNUP_URL));
+    if (croxySession) await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+    else await page.goto(SIGNUP_URL,{waitUntil:'domcontentloaded',timeout:15000});
+    console.log('[1min] navLoadedUrl=' + page.url());
     await closeTour();
     const loginReady = await page.waitForFunction(() => {
       const visible = (e) => { const r=e.getBoundingClientRect(); const st=getComputedStyle(e); return r.width>0&&r.height>0&&st.display!=='none'&&st.visibility!=='hidden'; };
@@ -1958,17 +2043,17 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     await shot('02-login-after-captcha.png');
     if(!submit)throw new Error('step=wait-login-enabled: modal Log In remained disabled after 15s');
 
-    const onResponse=async(resp)=>{if(!/\/auth\/login(?:\?|$)/i.test(resp.url()))return;let body='';try{body=(await resp.text()).slice(0,250);}catch{}console.log('[login] response status='+resp.status()+(resp.status()>=300?' body='+body:''));};
+    const onResponse=async(resp)=>{if(!isAuthResponse(resp, 'login'))return;let body='';try{body=(await resp.text()).slice(0,250);}catch{}console.log('[login] response status='+resp.status()+(resp.status()>=300?' body='+sanitizeDiagnosticText(body):''));};
     page.on('response',onResponse);
     try{
-      const respPromise=page.waitForResponse(r=>/\/auth\/login(?:\?|$)/i.test(r.url()),{timeout:30000});
+      const respPromise=page.waitForResponse(r=>isAuthResponse(r, 'login'),{timeout:30000});
       const clicked=await page.evaluate(()=>{const visible=e=>{if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).display!=='none';};const emails=[...document.querySelectorAll('input[placeholder*="email" i],input[type="email"]')].filter(visible);const passes=[...document.querySelectorAll('input[type="password"]')].filter(visible);let root=null;for(const ei of emails)for(const pi of passes){let n=ei;for(let d=0;n&&d<10;d++,n=n.parentElement){const t=(n.innerText||'').replace(/\s+/g,' ');if(n.contains(pi)&&/Forgot your password|Create an account/i.test(t)){root=n;break;}}if(root)break;}if(!root)return false;const el=[...root.querySelectorAll('button,[role="button"],a')].filter(e=>visible(e)&&/^log\s*in$/i.test((e.innerText||e.textContent||'').replace(/\s+/g,' ').trim())).pop();if(!el||el.disabled)return false;el.click();return true;});
       if(!clicked)throw new Error('step=click-login: enabled modal Log In button not found');
       const resp=await respPromise;let text='';try{text=await resp.text();}catch{}let json=null;try{json=JSON.parse(text);}catch{}const status=resp.status();console.log('[login] response status='+status+(status>=300?' body='+text.slice(0,250):''));await shot('03-after-login.png');if(status!==200&&status!==201)throw new Error('browser login HTTP '+status+': '+text.slice(0,250));
       const token=json&&json.user&&json.user.token;const teamId=json&&json.user&&json.user.teams&&((json.user.teams[0]&&(json.user.teams[0].teamId||(json.user.teams[0].team&&json.user.teams[0].team.uuid))));if(!token||!teamId)throw new Error('browser login response missing token/team');
       const keyEndpoint = 'https://api.1min.ai/api/teams/' + encodeURIComponent(teamId) + '/keys';
       const keyUrl = new URL(keyEndpoint);
-      console.log('[key] keyEndpoint=' + keyUrl.origin + keyUrl.pathname + ' method=POST transport=native-fetch');
+      console.log('[key] keyEndpoint=' + keyUrl.origin + keyUrl.pathname + ' method=POST transport=' + (croxySession ? 'proxy-page-fetch' : 'native-fetch'));
       const keyRequestFailed = (req) => {
         if (/\/(api-key|apikey|keys)(?:\/|\?|$)/i.test(req.url())) {
           const u = new URL(req.url());
@@ -1987,10 +2072,28 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       let keyResult = null;
       let keyFailure = '';
       try {
-        const cookies = await page.context().cookies(['https://app.1min.ai', 'https://api.1min.ai']);
-        const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
         const keyStart = Date.now();
         console.log('[key] http-start');
+        if (croxySession) {
+          const observed = page.waitForResponse((response) =>
+            response.request().method() === 'POST'
+            && /\/api\/teams\/[^/]+\/keys(?:[?/#]|$)/i.test(proxiedApiUrl(response.url()))
+            && new URL(response.url()).origin === croxySession.proxyOrigin,
+          { timeout: 15000 }).catch(() => null);
+          const result = await page.evaluate(async ({ endpoint, authToken }) => {
+            const response = await fetch(endpoint, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Auth-Token': 'Bearer ' + authToken },
+              body: '{}',
+            });
+            return { status: response.status, text: await response.text() };
+          }, { endpoint: keyEndpoint, authToken: token });
+          const response = await observed;
+          if (!response) throw new Error('key POST was not observed on proxy origin');
+          keyResult = { status: result.status, text: result.text.slice(0, 500), keyMs: Date.now() - keyStart };
+          console.log('[key] proxyPostObserved=true keyMs=' + keyResult.keyMs + ' status=' + keyResult.status);
+        } else {
+        const cookies = await page.context().cookies(['https://app.1min.ai', 'https://api.1min.ai']);
+        const cookieHeader = cookies.map((c) => c.name + '=' + c.value).join('; ');
         const keyResp = await fetch(keyEndpoint, {
           method: 'POST',
           headers: {
@@ -2007,6 +2110,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
         const keyText = await keyResp.text();
         keyResult = { status: keyResp.status, text: keyText.slice(0, 500), keyMs };
         console.log('[key] keyHttpStatus=' + keyResp.status + (keyResp.status >= 300 ? ' failureErrorText=' + keyText.slice(0, 200) : ''));
+        }
       } catch (err) {
         keyFailure = err && err.message ? err.message : String(err);
         console.log('[key] keyHttpStatus=null failureErrorText=' + keyFailure.slice(0, 200));
@@ -2018,7 +2122,7 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
       }
       let keyObj = keyJson && keyJson.apiKey;
       let key = typeof keyObj === 'string' ? keyObj : (keyObj && (keyObj.key || keyObj.apiKey));
-      if (!key) {
+      if (!key && !croxySession) {
         console.log('[key] primary Node request did not yield a key; trying UI fallback');
         try {
           await page.evaluate(() => {
@@ -2082,10 +2186,10 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
     console.log('[login] tourDismissed='+tourDismissed+' captchaAppeared='+captchaAppeared+' captchaSolved='+captchaSolved+' modalSubmitEnabledAfterCaptcha='+modalSubmitEnabledAfterCaptcha);
     try{await captureDiagnosticScreenshot(page,'err-run-failure.png');await shot('01-login-filled.png');await shot('02-login-after-captcha.png');await shot('03-after-login.png',true);}catch{}
     throw err;
-  }finally{await browser.close();}
+  }finally{if (!croxySession) await browser.close();}
 }
 
-module.exports = { browserSignup, browserLoginAndMint, SIGNUP_URL, REFERRER_ID };
+module.exports = { browserSignup, browserLoginAndMint, createCroxySession, closeCroxySession, SIGNUP_URL, REFERRER_ID };
 
 if (require.main === module) {
   const email = process.argv[2] || '';
@@ -2093,3 +2197,4 @@ if (require.main === module) {
     .then((r) => { console.log(JSON.stringify(r, null, 2)); process.exit(r.status === 200 ? 0 : 1); })
     .catch((e) => { console.error('[fatal]', e.message); process.exit(1); });
 }
+
