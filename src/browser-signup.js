@@ -34,10 +34,21 @@ async function openCroxy(page, account, count) {
     throw new Error('CroxyProxy did not show the 1min.ai Sign Up / Log In interface');
   }
   const proxyOrigin = new URL(page.url()).origin;
-  const exitIp = 'unknown';
+  let exitIp = 'unknown';
+  try {
+    const observed = page.waitForResponse((response) =>
+      /api\.ipify\.org/i.test(proxiedApiUrl(response.url()))
+      && new URL(response.url()).origin === proxyOrigin,
+    { timeout: 2000 }).catch(() => null);
+    const candidate = await Promise.race([
+      page.evaluate(async () => (await (await fetch('https://api.ipify.org?format=json')).json()).ip),
+      sleep(2000).then(() => null),
+    ]).catch(() => null);
+    if (candidate && await observed) exitIp = candidate;
+  } catch {}
   console.log('[croxy] account=' + account + '/' + count + ' proxyOrigin=' + proxyOrigin
-    + ' exitIp=' + exitIp + ' referrerInput=pending');
-  return proxyOrigin;
+    + ' exitIp=' + exitIp + ' referrerInput=');
+  return { proxyOrigin, exitIp };
 }
 
 async function createCroxySession(account, count) {
@@ -54,8 +65,8 @@ async function createCroxySession(account, count) {
   try {
     context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     page = await context.newPage();
-    const proxyOrigin = await openCroxy(page, account, count);
-    return { browser, context, page, proxyOrigin, account, count };
+    const { proxyOrigin, exitIp } = await openCroxy(page, account, count);
+    return { browser, context, page, proxyOrigin, exitIp, account, count };
   } catch (error) {
     if (page) await page.close().catch(() => {});
     if (context) await context.close().catch(() => {});
@@ -1601,7 +1612,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000, cro
     console.log('[debug] filled:', JSON.stringify(filledInfo));
     if (croxySession) {
       console.log('[croxy] account=' + croxySession.account + '/' + croxySession.count
-        + ' proxyOrigin=' + croxySession.proxyOrigin + ' exitIp=unknown'
+        + ' proxyOrigin=' + croxySession.proxyOrigin + ' exitIp=' + croxySession.exitIp
         + ' referrerInput=' + filledInfo.referrerInput
         + ' referrerFallback=' + Boolean(filledInfo.referrerWasEmpty));
       if (filledInfo.referrerInput !== REFERRER_ID) throw new Error('CroxyProxy signup Referrer ID missing');
