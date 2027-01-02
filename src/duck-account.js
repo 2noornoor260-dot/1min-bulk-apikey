@@ -842,9 +842,9 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await clickContinueAndDiagnose(page);
   await sleep(Math.max(1300, 5500 - (Date.now() - signupState.timingStartedAt)));
   console.log('[ddg-review] click-confirm [+' + (Date.now() - signupState.timingStartedAt) + 'ms]');
-  const reviewClicked = await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false, postClickDelayMs: 150 });
+  const reviewClicked = await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
   console.log('[ddg-review] click-confirm-result clicked=' + reviewClicked);
-  await sleep(150);
+  await sleep(700);
   if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
   await waitForSignupResponse(signupState, 10000);
   if (signupState.captchaRequired) {
