@@ -86,17 +86,6 @@ jobs:
           test -s "$ext_dir/manifest.json"
           echo "DDG_EXT_PATH=$ext_dir" >> "$GITHUB_ENV"
 
-      - name: Log diagnostic environment
-        run: |
-          echo "runner_ip=$(curl -s --max-time 5 https://api.ipify.org || echo unknown)"
-          echo "user=$(id -un) node=$(node -v)"
-          echo "pw=$(node -p "require('playwright/package.json').version" 2>/dev/null || echo unknown)"
-          echo "os=$(grep PRETTY_NAME /etc/os-release | cut -d= -f2)"
-          echo "lang=${LANG:-unset} tz=$(date +%Z)"
-          echo "locales=$(locale -a 2>/dev/null | tr '\n' ',' || echo unknown)"
-          echo "fonts=$(fc-list 2>/dev/null | wc -l || echo 0)"
-          echo "sans=$(fc-match sans-serif 2>/dev/null || echo unknown)"
-
       - name: Mint one diagnostic account
         env:
           DEBUG_DIAGNOSTICS: '0'
