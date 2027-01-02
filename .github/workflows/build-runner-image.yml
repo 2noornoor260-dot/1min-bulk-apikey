@@ -1,0 +1,73 @@
+name: build-runner-image
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - Fast
+    paths:
+      - Dockerfile.runner
+      - .dockerignore
+      - package.json
+      - package-lock.json
+      - .github/workflows/build-runner-image.yml
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push runner image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.runner
+          push: true
+          tags: |
+            ghcr.io/2noornoor260-dot/1min-bulk-apikey-runner:fast
+            ghcr.io/2noornoor260-dot/1min-bulk-apikey-runner:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Report pushed image size
+        env:
+          IMAGE: ghcr.io/2noornoor260-dot/1min-bulk-apikey-runner:fast
+        run: |
+          python3 - "$IMAGE" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          image = sys.argv[1]
+          manifest = json.loads(subprocess.check_output(
+              ["docker", "buildx", "imagetools", "inspect", "--raw", image], text=True
+          ))
+          if "manifests" in manifest:
+              descriptor = next(
+                  item for item in manifest["manifests"]
+                  if item.get("platform", {}).get("os") == "linux"
+                  and item.get("platform", {}).get("architecture") == "amd64"
+              )
+              manifest = json.loads(subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", "--raw", image + "@" + descriptor["digest"]],
+                  text=True,
+              ))
+          size = manifest["config"]["size"] + sum(layer["size"] for layer in manifest["layers"])
+          print("pushed_image_compressed_bytes=" + str(size))
+          PY

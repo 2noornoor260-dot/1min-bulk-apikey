@@ -1,0 +1,4 @@
+# The build needs only package manifests; keep checkout data and credentials out of context.
+**
+!package.json
+!package-lock.json

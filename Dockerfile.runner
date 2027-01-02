@@ -1,0 +1,40 @@
+FROM node:20-bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    DDG_EXT_PATH=/opt/ddg-extension \
+    HF_HOME=/opt/huggingface \
+    PATH=/opt/runner/venv/bin:/opt/runner/node_modules/.bin:${PATH}
+
+WORKDIR /opt/runner
+COPY package*.json ./
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl git unzip xvfb python3 python3-venv; \
+    npm install --no-save playwright; \
+    npx playwright install --with-deps chromium; \
+    npm cache clean --force; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    python3 -m venv /opt/runner/venv; \
+    pip install --no-cache-dir --upgrade pip; \
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch; \
+    pip install --no-cache-dir transformers pillow; \
+    HF_HUB_OFFLINE=0 python -c "from transformers import CLIPProcessor, CLIPModel; m='openai/clip-vit-base-patch32'; CLIPProcessor.from_pretrained(m); CLIPModel.from_pretrained(m); print('clip_model_ready=true')"; \
+    rm -rf /root/.cache/pip /tmp/*
+
+ARG DDG_EXTENSION_ID=bkdgflcldnnnapblkhphbgpggdiikppg
+RUN set -eux; \
+    crx=/tmp/ddg-privacy-essentials.crx; \
+    mkdir -p "$DDG_EXT_PATH"; \
+    curl --fail --location --retry 3 \
+      "https://clients2.google.com/service/update2/crx?response=redirect&os=linux&arch=x64&nacl_arch=x86-64&prod=chromiumcrx&prodversion=131.0.0.0&acceptformat=crx3&x=id%3D${DDG_EXTENSION_ID}%26uc" \
+      -o "$crx"; \
+    python3 -c 'import io,json,pathlib,sys,zipfile; data=pathlib.Path(sys.argv[1]).read_bytes(); start=data.find(bytes((80,75,3,4))); assert start >= 0, "CRX did not contain a ZIP payload"; out=pathlib.Path(sys.argv[2]); zipfile.ZipFile(io.BytesIO(data[start:])).extractall(out); manifest=json.loads((out/"manifest.json").read_text()); assert manifest.get("name") and manifest.get("manifest_version"), "DuckDuckGo extension manifest is invalid"' "$crx" "$DDG_EXT_PATH"; \
+    rm -f "$crx"; \
+    test -s /opt/ddg-extension/manifest.json
+
+ENV HF_HUB_OFFLINE=1
