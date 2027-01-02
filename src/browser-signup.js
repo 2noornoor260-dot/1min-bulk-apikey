@@ -6,8 +6,8 @@ const crypto = require('crypto');
 
 const SIGNUP_URL = (typeof process.env.SIGNUP_URL === 'string' && process.env.SIGNUP_URL.trim())
   ? process.env.SIGNUP_URL.trim()
-  : 'https://app.1min.ai/?aff=Kpop&source=copy&referrer_id=69f2d523-b8f5-487f-b1f8-44f2135d0900';
-const REFERRER_ID = '69f2d523-b8f5-487f-b1f8-44f2135d0900';
+  : 'https://app.1min.ai/?aff=Kero&source=copy&referrer_id=01db5564-cf50-4ead-aeb2-fa324d68b63e';
+const REFERRER_ID = '01db5564-cf50-4ead-aeb2-fa324d68b63e';
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
