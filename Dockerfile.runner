@@ -38,3 +38,7 @@ RUN set -eux; \
     test -s /opt/ddg-extension/manifest.json
 
 ENV HF_HUB_OFFLINE=1
+RUN apt-get update && apt-get install -y --no-install-recommends xauth \
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v xauth \
+    && xvfb-run -a true
