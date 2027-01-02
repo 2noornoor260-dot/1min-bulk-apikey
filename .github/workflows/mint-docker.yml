@@ -1,0 +1,112 @@
+name: mint-keys-docker
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: 'Diagnostic count (must remain 1 on Test)'
+        required: false
+        default: '1'
+      max-parallel:
+        description: 'Diagnostic parallelism (must remain 1 on Test)'
+        required: false
+        default: '1'
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    container:
+      image: ghcr.io/2noornoor260-dot/1min-bulk-apikey-runner:fast
+      options: --shm-size=2g --init
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs['max-parallel'] || github.event.inputs['max-parallel'] || '1') }}
+      matrix:
+        include:
+          - { job: 1 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Link preloaded runner assets
+        shell: bash
+        run: |
+          test -s /opt/ddg-extension/manifest.json
+          if [ ! -e "$GITHUB_WORKSPACE/node_modules" ]; then
+            ln -s /opt/runner/node_modules "$GITHUB_WORKSPACE/node_modules"
+          fi
+          {
+            echo 'DDG_EXT_PATH=/opt/ddg-extension'
+            echo 'HF_HOME=/opt/huggingface'
+            echo 'HF_HUB_OFFLINE=1'
+          } >> "$GITHUB_ENV"
+
+      - name: Mint one diagnostic account
+        env:
+          DEBUG_DIAGNOSTICS: '0'
+          DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
+          DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
+          SOLVER_VLM_URL: ${{ secrets.SOLVER_VLM_URL }}
+          SOLVER_VLM_KEY: ${{ secrets.SOLVER_VLM_KEY }}
+          SOLVER_VLM_MODEL: ${{ secrets.SOLVER_VLM_MODEL }}
+        shell: bash
+        run: |
+          test "${{ inputs.count || github.event.inputs.count || '1' }}" = "1"
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          fi
+          curl -sS -L -o /dev/null --max-time 8 -w "ddg_http=%{http_code} ddg_time=%{time_total}\\n" https://duckduckgo.com/email/ || true
+          set +e
+          timeout --signal=TERM --kill-after=10 180 xvfb-run -a node src/cli.js --count 1 --browser --gap 8000 2>&1 | tee error.log
+          status=${PIPESTATUS[0]}
+          {
+            echo "workflow=mint-keys"
+            echo "count=1"
+            echo "dropmail_token_present=$([ -n "${DROPMAIL_TOKEN:-}" ] && echo true || echo false)"
+            echo "ddg_token_present=$([ -n "${DDG_TOKEN:-}" ] && echo true || echo false)"
+            echo "exit_status=${status}"
+            if [ "${status}" -eq 0 ]; then
+              echo "result=passed"
+            else
+              echo "result=failed; inspect error.log and the captured diagnostic images"
+            fi
+          } > encountered-issues.txt
+          exit "${status}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnostic-${{ matrix.job }}
+          path: |
+            accounts.json
+            error.log
+            encountered-issues.txt
+            debug-fail.png
+            01-login-filled.png
+            02-login-after-captcha.png
+            03-after-login.png
+            debug-after-click.png
+            debug-after-captcha.png
+            ddg-debug.png
+            ddg-after-click.png
+            ddg-after-continue.png
+            debug-duck-after-continue.png
+            debug-duck-after-review.png
+            ddg-otp-after.png
+            debug-duck-captcha.png
+            debug-duck-after-captcha.png
+            debug-duck-page.png
+            debug-duck-after-next.png
+            debug-1min-signup-filled.png
+            debug-1min-before-signup.png
+            debug-before-human-click.png
+            debug-after-human-click.png
+            keys.txt
+          if-no-files-found: ignore
