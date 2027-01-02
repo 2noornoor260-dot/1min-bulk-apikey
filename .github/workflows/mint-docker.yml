@@ -99,7 +99,7 @@ jobs:
             accounts.json
             error.log
             encountered-issues.txt
-            '*.png'
+            *.png
             debug-fail.png
             01-login-filled.png
             02-login-after-captcha.png
