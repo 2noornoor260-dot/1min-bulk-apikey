@@ -44,7 +44,7 @@ async function logDuckPage(page, reason) {
   console.error('[ddg-debug] ' + reason + ' url=' + url + ' title=' + title + ' text=' + text);
 }
 
-async function clickText(page, pattern, { timeoutMs = 20000, required = true } = {}) {
+async function clickText(page, pattern, { timeoutMs = 20000, required = true, postClickDelayMs = 700 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     for (const frame of page.frames()) {
@@ -74,7 +74,7 @@ async function clickText(page, pattern, { timeoutMs = 20000, required = true } =
         return false;
       }, pattern.source).catch(() => false);
       if (clicked) {
-        await sleep(700);
+        if (postClickDelayMs > 0) await sleep(postClickDelayMs);
         return true;
       }
     }
@@ -402,7 +402,22 @@ async function advanceDuckWelcome(page) {
     })).catch(() => false);
     if (hasInput) return true;
     if (!await clickNextIfPresent(page)) break;
-    if (step < 2) await sleep(1500);
+    if (step < 2) {
+      const targetPath = step === 0 ? '/email/privacy-terms-step' : '/email/choose-address';
+      await page.waitForFunction((expectedPath) => {
+        if (location.pathname.replace(/\/$/, '') !== expectedPath) return false;
+        const visible = (element) => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+        };
+        if (expectedPath === '/email/privacy-terms-step') {
+          return [...document.querySelectorAll('button,a,[role="button"]')].some((element) =>
+            visible(element) && /^Next$/i.test((element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim()));
+        }
+        return [...document.querySelectorAll('input,textarea')].some(visible);
+      }, targetPath, { timeout: 1500, polling: 150 }).catch(() => {});
+    }
   }
   return page.evaluate(() => [...document.querySelectorAll('input,textarea')].some((el) => {
     const box = el.getBoundingClientRect();
@@ -827,9 +842,9 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
   await clickContinueAndDiagnose(page);
   await sleep(Math.max(1300, 5500 - (Date.now() - signupState.timingStartedAt)));
   console.log('[ddg-review] click-confirm [+' + (Date.now() - signupState.timingStartedAt) + 'ms]');
-  const reviewClicked = await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false });
+  const reviewClicked = await clickText(page, /This is correct/i, { timeoutMs: 10000, required: false, postClickDelayMs: 150 });
   console.log('[ddg-review] click-confirm-result clicked=' + reviewClicked);
-  await sleep(700);
+  await sleep(150);
   if (DEBUG) if (DEBUG) await page.screenshot({ path: 'debug-duck-after-review.png', fullPage: false }).catch(() => {});
   await waitForSignupResponse(signupState, 10000);
   if (signupState.captchaRequired) {
@@ -964,7 +979,7 @@ async function createOneDuckAccount({ page, mailClient, session, timeoutMs, sign
     if (nextClicked) afterActivationNextClicked = true;
 
     const firstWaitStartedAt = Date.now();
-    const firstWaitDeadline = firstWaitStartedAt + 600;
+    const firstWaitDeadline = firstWaitStartedAt + 150;
     let afterNext = { ready: false, waitedMs: 0, reason: 'timeout' };
     while (Date.now() < firstWaitDeadline) {
       const remainingMs = firstWaitDeadline - Date.now();

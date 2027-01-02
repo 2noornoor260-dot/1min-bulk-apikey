@@ -61,7 +61,7 @@ jobs:
       - name: Mint one diagnostic account
         env:
           DEBUG_DIAGNOSTICS: '0'
-          DIAGNOSTIC_SCREENSHOTS: '1'
+          DIAGNOSTIC_SCREENSHOTS: '0'
           DROPMAIL_TOKEN: ${{ secrets.DROPMAIL_TOKEN }}
           DDG_TOKEN: ${{ secrets.DDG_TOKEN }}
           SOLVER_VLM_URL: ${{ secrets.SOLVER_VLM_URL }}

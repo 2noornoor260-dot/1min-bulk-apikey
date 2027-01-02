@@ -1027,6 +1027,21 @@ async function retrySecurityCheck(page, state) {
   }
 }
 
+async function waitForSlidePuzzleReady(page, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const frame of page.frames()) {
+      try {
+        if (await frame.evaluate(() => /Slide to complete the puzzle/i.test(document.body ? document.body.innerText : ''))) return true;
+      } catch {}
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(150, remaining));
+  }
+  return false;
+}
+
 async function waitAndSolveCaptcha(page) {
   console.log('[step] waiting slide puzzle');
   let captchaFrame = page;
@@ -1429,7 +1444,16 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     }
     if (process.env.DEBUG_DIAGNOSTICS === '1') if (DEBUG) await page.screenshot({ path: 'debug-1min-signup-filled.png', fullPage: false }).catch(() => {});
 
-    await new Promise((r) => setTimeout(r, 2000));
+    await page.waitForFunction(() => {
+      const visible = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+      };
+      const onboarding = [...document.querySelectorAll('.ant-tour,.ant-tour-mask,.ant-tour-inner')].some(visible);
+      const human = [...document.querySelectorAll('.tencent-captcha-dy__robot-left-checkBox')].some(visible);
+      return onboarding || human;
+    }, { timeout: 1000, polling: 100 }).catch(() => {});
     console.log('[step] closing onboarding if present');
     const onboarding = await dismissOnboarding(page);
     if (onboarding.found) console.log('[debug] onboarding:', JSON.stringify(onboarding));
@@ -1442,7 +1466,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
     const humanStart = Date.now();
     let human = await locateHumanCheckbox(page);
     while (!human.found && Date.now() - humanStart < 15000) {
-      await new Promise((r) => setTimeout(r, 500));
+      await sleep(200);
       human = await locateHumanCheckbox(page);
     }
     console.log('[debug] I am human wait ms:', Date.now() - humanStart);
@@ -1509,7 +1533,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       throw new Error('step=wait-human-checkbox: I am human checkbox ' + (human.found ? 'was not clicked' : 'did not appear') + (humanClickError ? ': ' + humanClickError : ''));
     }
 
-    await new Promise((r) => setTimeout(r, 3000));
+    await waitForSlidePuzzleReady(page, 3000);
     console.log('[debug] frames after click:', JSON.stringify(page.frames().map((f) => f.url())));
     const afterClick = await page.evaluate(() => {
       const modal = document.querySelector('[role="dialog"], .ant-modal, .modal');
@@ -1541,7 +1565,7 @@ async function browserSignup({ email, userName, teamName, timeoutMs = 90000 }) {
       } catch (err) {
         console.log('[debug] captcha screenshot failed:', err.message);
       }
-      await new Promise((r) => setTimeout(r, 900));
+      await sleep(150);
       let state = await inspectSubmitState(page);
       console.log('[debug] submit state:', JSON.stringify({ modalFound: state.modalFound, expired: state.expired, retry: state.retry, button: state.button }));
       if (state.buttons && state.buttons.length) console.log('[debug] modal buttons:', JSON.stringify(state.buttons));
@@ -1810,13 +1834,13 @@ async function browserLoginAndMint({ email, password, timeoutMs = 90000 }) {
 
     let human=null;
     const deadline=Date.now()+15000;
-    while(Date.now()<deadline){human=await locateHumanCheckbox(page);if(human.found)break;await new Promise(r=>setTimeout(r,400));}
+    while(Date.now()<deadline){human=await locateHumanCheckbox(page);if(human.found)break;await sleep(200);}
     captchaAppeared=Boolean(human&&human.found);
     console.log('[login] captchaAppeared='+captchaAppeared);
     if(!captchaAppeared)throw new Error('step=wait-human-checkbox: I am human did not appear inside Log In modal within 15s');
     const hp=human.checkboxCandidate?human.checkboxCandidate.center:human.fallbackClick;
     await page.mouse.click(hp.x,hp.y);
-    await new Promise(r=>setTimeout(r,1200));
+    await waitForSlidePuzzleReady(page, 1200);
     for(let attempt=1;attempt<=3&&!captchaSolved;attempt++){
       try{const has=await page.evaluate(()=>/Slide to complete the puzzle/i.test(document.body?document.body.innerText:''));if(has){await waitAndSolveCaptcha(page);}captchaSolved=!(await page.evaluate(()=>/Slide to complete the puzzle/i.test(document.body?document.body.innerText:'')));}catch(e){console.log('[login] captcha attempt='+attempt+' failed: '+e.message);await new Promise(r=>setTimeout(r,600));}
     }
